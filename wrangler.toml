@@ -1,0 +1,14 @@
+# Used for local `wrangler dev` only. Production is deployed through the Cloudflare API (scripts/mk-deploy.mjs),
+# which also adds the Workers AI binding "AI".
+name = "weekly-notes"
+main = "dist/worker.js"
+compatibility_date = "2026-05-01"
+workers_dev = true
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "weekly-notes"
+database_id = "f6bf672f-476d-4bd6-a944-cefe3e509743"
+
+# Secret (never commit): PASSWORD_HASH = "v1:<salt hex>:<sha256(salt + password) hex>"

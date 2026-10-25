@@ -1,0 +1,20 @@
+{
+  "name": "weekly-notes",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Private single-user notes for therapy prep and summaries (Cloudflare Worker + D1 + Workers AI)",
+  "scripts": {
+    "icons": "python3 scripts/make-icons.py",
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/build.mjs && wrangler dev",
+    "test": "node --test test/logic.test.mjs",
+    "test:api": "node test/api.mjs",
+    "test:ui": "node test/ui.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.64.1",
+    "wrangler": "^4.86.0"
+  }
+}

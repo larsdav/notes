@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#3f7f74" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#141a19" media="(prefers-color-scheme: dark)">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Notes">
+<meta name="application-name" content="Notes">
+<title>Notes</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icons/favicon-32.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/app.css">
+<script src="/theme.js"></script>
+<script src="/app.js" defer></script>
+</head>
+<body class="out">
+<main id="login" class="login" hidden>
+  <div class="login-card">
+    <img src="/icons/icon-192.png" alt="" class="login-logo" width="56" height="56">
+    <h1>Notes</h1>
+    <p class="muted">Sign in to continue.</p>
+    <form id="loginForm" autocomplete="on">
+      <input type="text" name="username" id="loginUsername" value="David" autocomplete="username" hidden>
+      <label class="field"><span>Password</span><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="1024"></label>
+      <label class="check"><input type="checkbox" id="keep"> Keep me signed in on this device</label>
+      <p class="hint muted">If unchecked, you'll be signed out after 30 minutes of inactivity.</p>
+      <button type="submit" class="btn primary wide" id="loginBtn">Sign in</button>
+      <p id="loginErr" class="err" role="alert"></p>
+    </form>
+  </div>
+</main>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="brand">Notes</div>
+    <nav class="tabs" id="tabs" aria-label="Sections">
+      <button data-tab="home" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-5v-5h-4v5H5a1 1 0 0 1-1-1z"/></svg><span>Home</span></button>
+      <button data-tab="week"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 9h6M9 13h6M9 17h3"/></svg><span>This week</span></button>
+      <button data-tab="sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14v14H5zM5 10h14M9 3v4M15 3v4"/></svg><span>Sessions</span></button>
+      <button data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg><span>Settings</span></button>
+    </nav>
+    <button class="btn ghost lock" id="lockBtn" title="Lock now">Lock</button>
+  </header>
+  <main class="wrap">
+    <section id="tab-home" class="tab"></section>
+    <section id="tab-week" class="tab" hidden>
+      <div class="card composer">
+        <label for="compose" class="h3">Add a note</label>
+        <textarea id="compose" rows="4" maxlength="4000" placeholder="Something to bring up, a thought, a moment from this week… (tap the mic on your keyboard to dictate)"></textarea>
+        <div class="row-sb wrapline">
+          <div class="toggles">
+            <label class="pill"><input type="checkbox" id="composeStar"> <span>★ Bring to session</span></label>
+            <label class="pill"><input type="checkbox" id="composePrivate"> <span>Keep private</span></label>
+          </div>
+          <div class="row"><span class="saved muted small" id="composeStatus" aria-live="polite"></span><button class="btn primary" id="composeAdd">Add note</button></div>
+        </div>
+      </div>
+      <div id="weekList"></div>
+    </section>
+    <section id="tab-sessions" class="tab" hidden></section>
+    <section id="tab-settings" class="tab" hidden></section>
+  </main>
+</div>
+
+<div id="prep" class="prep" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
