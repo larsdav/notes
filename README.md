@@ -10,6 +10,13 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 ## What it does
 
 - **Home:** open homework, starred "bring to session" topics, a **Next session prep** button and a big **Add a note** button.
+  - **Check-in:** tap a mood from 1 (rough) to 5 (great), add an optional one-line note, and optionally keep it private.
+    You can check in as many times a day as you like.
+  - **Streak:** the number of consecutive days (America/Chicago) with a check-in or a note. It stays alive until the
+    end of today if you logged something yesterday.
+  - **In-app reminders only:** a "Check in today" nudge when you haven't checked in today, and a "Get ready" nudge
+    when a session is today or tomorrow and you haven't logged your mood going in. Nothing is pushed or sent; you
+    only see them when you open the app.
 - **This week:** notes autosave as you type (Gboard's mic works in the text box). Each note has:
   - a star for **Bring to session**
   - **Keep private**
@@ -19,28 +26,41 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   Times are shown in America/Chicago. Open notes from before the last session show under **Carried over**
   until you check them off.
 - **Sessions:** one per date. Each session has:
+  - **Before the session:** mood going in (1 to 5) and guided questions ("What's weighing on me this week?",
+    "What do I want from this session?", "Anything I've been putting off bringing up?"). **Add as topic** turns an
+    answer into a starred note in This week with one tap.
   - **Topics covered**, which checks off notes
   - **What we discussed** (autosaves, and can be kept private)
+  - **After the session:** mood coming out and guided questions ("What stuck with me?", "What will I try before
+    next time?", "Anything else I want to remember?"). **Add as takeaway** or **Add as homework** files the answer
+    below with one tap. A new before or after mood replaces the earlier one for that session.
   - **Key takeaways**
   - **Homework and goals**, which stay on Home until checked
   - **Summary for Shelbi**
-- **Prep sheet:** starred and open topics plus open homework. It's printable, and it leaves out private items.
+- **Insights:** plain counting and inline SVG charts, worked out from your own data (no AI, nothing sent):
+  current and longest streak, 7-day average mood, mood over time (30 days, 90 days or all), mood before vs after
+  each session with the average change, the words that come up most in your notes (counted once per note, common
+  words left out), and recent check-ins (with delete).
+- **Prep sheet:** starred and open topics, open homework, and your mood since the last session (average, low,
+  high and any check-in notes). It's printable, and it leaves out private items, including private check-ins.
 - **Summary for Shelbi:**
   - Shows a note on what gets sent and a link to [Cloudflare's data-usage policy](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
   - Has a per-item include list, with private items locked out, and a tone choice (warm, short or detailed).
   - **Draft summary** puts a draft in an editable box, with **Copy** and **Save**.
   - The app never sends anything to anyone.
 - **Settings:** therapist name (optional, never sent to the AI), light/dark/auto theme, keep me signed in,
-  **Lock now**, **Sign out everywhere**, and **Download my data** (JSON).
+  **Lock now**, **Sign out everywhere**, and **Download my data** (JSON, including `mood_checkins`).
 
 ## How it's built
 
 - One Cloudflare Worker (`src/worker.js`) serves the static files from `public/`. `scripts/build.mjs` inlines
   them into the bundle, and esbuild produces `dist/worker.js`. The Worker also serves the JSON API.
-- D1 database `weekly-notes` (`schema.sql`).
+- D1 database `weekly-notes` (`schema.sql`): notes, therapy_sessions, items, mood_checkins, settings, ai_usage,
+  auth_sessions, login_attempts.
 - Workers AI binding `AI`, model `@cf/openai/gpt-oss-120b`. A draft costs about 20 to 28 neurons; the free
   allowance is 10,000 per day, which resets at 7 PM Central. The app allows 20 drafts per day.
-- Pure logic lives in `src/logic.js`: carry-over, the prep sheet, the AI prompt builder and session expiry.
+- Pure logic lives in `src/logic.js`: carry-over, the prep sheet, the AI prompt builder, session expiry, and the
+  streak and insight counting (`streakInfo`, `moodByDay`, `beforeAfter`, `topWords`, `insights`, `moodSince`).
   Unit tests are in `test/logic.test.mjs`.
 - No frameworks, no third-party requests, no analytics. The service worker caches static files only, never `/api/`.
 
@@ -66,7 +86,7 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   - HSTS
 - **AI privacy:** private notes and items, private "what we discussed" text and anything unchecked are removed
   on the server before the prompt is built. The prompt tells the model to use only facts from the notes, never
-  diagnose, and only ask for support if the notes do.
+  diagnose, and only ask for support if the notes do. Mood check-ins are never part of the prompt.
 
 ## Develop and test
 
@@ -86,10 +106,22 @@ Live-only phases of `test/api.mjs`:
 - `ratelimit`: locks sign-in for 15 minutes; clear `login_attempts` afterwards
 - `global`: insert 20 recent attempts first
 
-All test data starts with "TEST". Afterwards, delete everything with SQL (notes, therapy_sessions, items,
-login_attempts, auth_sessions, settings, ai_usage).
+**If the live database already holds real notes, run only the smoke test.** `api.mjs` and `ui.mjs` delete all
+notes and sessions, overwrite settings and sign out every device. `test/smoke.mjs` reads the app, adds one TEST
+check-in at a time and deletes it by id, never prints content, takes no screenshots and signs out only its own
+sessions:
+
+```sh
+BASE=https://<worker-url> node test/smoke.mjs   # phone + desktop, needs NOTES_PASSWORD_DAVID in env
+```
+
+All test data starts with "TEST". On an empty database only, delete everything with SQL afterwards (notes, therapy_sessions, items,
+mood_checkins, login_attempts, auth_sessions, settings, ai_usage).
 
 ## Deploy (no wrangler login; through the Cloudflare API)
+
+Schema changes are additive (`CREATE TABLE/INDEX IF NOT EXISTS`), so `schema` is safe to run on the live database
+before a deploy; it never drops or rewrites data.
 
 `node scripts/mk-deploy.mjs schema|deploy|secret|sql "..."` writes a script to `/tmp/wn-deploy/`. Run each
 script with the Cloudflare MCP `execute` tool on account `5d52800e9af3efd357985ee6297e1025`. The secret file

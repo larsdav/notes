@@ -53,3 +53,18 @@ CREATE TABLE IF NOT EXISTS auth_sessions (
 CREATE TABLE IF NOT EXISTS login_attempts (id INTEGER PRIMARY KEY, ip TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_attempts ON login_attempts(ip, at);
 CREATE INDEX IF NOT EXISTS idx_attempts_at ON login_attempts(at);
+
+-- Mood check-ins (1-5). Daily ones have no session; before/after ones attach to a session (one per phase).
+-- Never sent to the AI; private ones are also left off the prep sheet.
+CREATE TABLE IF NOT EXISTS mood_checkins (
+  id INTEGER PRIMARY KEY,
+  day TEXT NOT NULL,                         -- America/Chicago day "YYYY-MM-DD"
+  score INTEGER NOT NULL,                    -- 1 (rough) .. 5 (great)
+  note TEXT NOT NULL DEFAULT '',             -- optional one line
+  private INTEGER NOT NULL DEFAULT 0,
+  session_id INTEGER,                        -- therapy_sessions.id for before/after check-ins
+  phase TEXT,                                -- NULL (daily) | 'before' | 'after'
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_mood_day ON mood_checkins(day);
+CREATE INDEX IF NOT EXISTS idx_mood_session ON mood_checkins(session_id);

@@ -62,20 +62,21 @@ export function weekView(notes, sessions, items, today) {
 }
 
 /** One clean screen for the next session. Notes or homework flagged private never appear. */
-export function prepSheet(notes, sessions, items, today, therapist = '') {
+export function prepSheet(notes, sessions, items, today, therapist = '', moods = []) {
   const open = notes.filter((n) => !n.covered_at);
   const shown = open.filter((n) => !n.private).sort(byStarThenAge);
   const hw = items.filter((i) => i.kind === 'homework' && !i.done);
   const dateOf = new Map(sessions.map((s) => [s.id, s.date]));
   const last = lastHeld(sessions, items, today);
+  const mood = moodSince(moods, last ? last.date : addDays(today, -7), today);
   return {
-    today, therapist,
+    today, therapist, mood: { ...mood, since: last ? last.date : null },
     next: nextSession(sessions, items, today),
     lastSession: last ? { id: last.id, date: last.date } : null,
     starred: shown.filter((n) => n.starred).map(pubNote),
     open: shown.filter((n) => !n.starred).map(pubNote),
     homework: hw.filter((i) => !i.private).map((i) => ({ id: i.id, text: i.text, from: dateOf.get(i.session_id) || null })),
-    hiddenPrivate: open.length - shown.length + hw.filter((i) => i.private).length,
+    hiddenPrivate: open.length - shown.length + hw.filter((i) => i.private).length + mood.hidden,
   };
 }
 const pubNote = (n) => ({ id: n.id, text: n.text, starred: !!n.starred, created_at: n.created_at });
@@ -145,4 +146,91 @@ export function sessionValid(s, now) {
   if (!s) return false;
   if (now - s.created_at > ABS_MS) return false;
   return now - s.last_seen <= (s.keep ? KEEP_IDLE_MS : IDLE_MS);
+}
+
+// ---------- mood check-ins, streaks, insights (plain counting, no AI) ----------
+export const MOOD_LABELS = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
+export const PHASES = ['before', 'after'];
+const r1 = (x) => Math.round(x * 10) / 10;
+
+/**
+ * Streak of consecutive Chicago days with a mood check-in or a note. The streak is still "alive" if the
+ * last logged day is yesterday (today isn't over yet). Returns { current, longest, today, checkedInToday }.
+ */
+export function streakInfo(moods, notes, today) {
+  const days = new Set([...moods.map((m) => m.day), ...notes.map((n) => dayOf(n.created_at))].filter((d) => d && d <= today));
+  let current = 0;
+  let d = days.has(today) ? today : days.has(addDays(today, -1)) ? addDays(today, -1) : null;
+  while (d && days.has(d)) { current++; d = addDays(d, -1); }
+  let longest = 0, run = 0, prev = null;
+  for (const x of [...days].sort()) { run = prev && addDays(prev, 1) === x ? run + 1 : 1; longest = Math.max(longest, run); prev = x; }
+  return { current, longest, today: days.has(today), checkedInToday: moods.some((m) => m.day === today) };
+}
+
+/** Average mood per day, oldest first: [{ day, avg, n }]. */
+export function moodByDay(moods) {
+  const by = new Map();
+  for (const m of moods) { const o = by.get(m.day) || { day: m.day, sum: 0, n: 0 }; o.sum += m.score; o.n++; by.set(m.day, o); }
+  return [...by.values()].sort((a, b) => (a.day < b.day ? -1 : 1)).map((o) => ({ day: o.day, avg: r1(o.sum / o.n), n: o.n }));
+}
+
+/** Mood before vs after, per session (newest first), plus the average change where both exist. */
+export function beforeAfter(moods, sessions) {
+  const rows = [];
+  for (const s of sessions) {
+    const mine = moods.filter((m) => m.session_id === s.id);
+    const pick = (ph) => { const x = mine.filter((m) => m.phase === ph).sort((a, b) => b.created_at - a.created_at)[0]; return x ? x.score : null; };
+    const before = pick('before'), after = pick('after');
+    if (before == null && after == null) continue;
+    rows.push({ id: s.id, date: s.date, before, after, change: before != null && after != null ? after - before : null });
+  }
+  rows.sort((a, b) => (a.date === b.date ? b.id - a.id : a.date < b.date ? 1 : -1));
+  const both = rows.filter((r) => r.change != null);
+  return { rows, pairs: both.length, avgChange: both.length ? r1(both.reduce((t, r) => t + r.change, 0) / both.length) : null };
+}
+
+export const STOPWORDS = new Set(('a about above after again against all also am an and any are as at be because been before being below between both but by can could did do does doing done down during each even ever every few for from further get gets getting got had has have having he her here hers him his how i if in into is it its itself just keep kind know last like lot made make many maybe me might more most much must my myself need never next no nor not now of off often on once one only or other our out over own really right said same say she should since so some still such sure than that the their them then there these they thing things think this those though through to today too try under until up us very want was way we week well were what when where which while who why will with without would yes yet you your yours ' +
+  "i'm i've i'd i'll it's don't didn't doesn't can't won't isn't wasn't that's there's let's he's she's they're we're you're").split(/\s+/));
+
+/** Words that come up most across texts, counted once per text (so one long note can't dominate). */
+export function topWords(texts, limit = 12) {
+  const count = new Map();
+  for (const t of texts) {
+    const seen = new Set();
+    for (let w of String(t || '').toLowerCase().replace(/[’‘]/g, "'").match(/[a-z][a-z']*[a-z]|[a-z]/g) || []) {
+      if (STOPWORDS.has(w)) continue;
+      w = w.replace(/'s$/, '');
+      if (w.length < 3 || STOPWORDS.has(w) || seen.has(w)) continue;
+      seen.add(w); count.set(w, (count.get(w) || 0) + 1);
+    }
+  }
+  return [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, limit).map(([word, n]) => ({ word, count: n }));
+}
+
+/** Everything the Insights tab and Home need, computed from the user's own data. */
+export function insights(moods, notes, sessions, today) {
+  const avgOf = (xs) => (xs.length ? r1(xs.reduce((t, m) => t + m.score, 0) / xs.length) : null);
+  const last7 = moods.filter((m) => m.day > addDays(today, -7) && m.day <= today);
+  const prev7 = moods.filter((m) => m.day > addDays(today, -14) && m.day <= addDays(today, -7));
+  return {
+    streak: streakInfo(moods, notes, today),
+    byDay: moodByDay(moods),
+    beforeAfter: beforeAfter(moods, sessions),
+    words: topWords(notes.map((n) => n.text)),
+    total: moods.length,
+    avg7: avgOf(last7), avgPrev7: avgOf(prev7),
+  };
+}
+
+/** Mood summary for the prep sheet: non-private check-ins since the last held session (or the last 7 days). */
+export function moodSince(moods, sinceDay, today) {
+  const xs = moods.filter((m) => m.day > sinceDay && m.day <= today);
+  const shown = xs.filter((m) => !m.private);
+  if (!shown.length) return { n: 0, hidden: xs.length };
+  const scores = shown.map((m) => m.score);
+  return {
+    n: shown.length, hidden: xs.length - shown.length,
+    avg: r1(scores.reduce((a, b) => a + b, 0) / scores.length), low: Math.min(...scores), high: Math.max(...scores),
+    notes: shown.filter((m) => clean(m.note)).sort((a, b) => a.created_at - b.created_at).map((m) => ({ day: m.day, score: m.score, note: clean(m.note) })),
+  };
 }

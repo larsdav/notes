@@ -31,7 +31,7 @@ const sha = (s) => createHash('sha256').update(s).digest('hex');
 const t0 = new Date();
 
 if (phase === 'main') {
-  for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/me'], ['GET', '/api/prep'], ['GET', '/api/export'], ['POST', '/api/notes'], ['PUT', '/api/notes/1'], ['POST', '/api/sessions'], ['POST', '/api/sessions/1/draft'], ['PUT', '/api/settings'], ['POST', '/api/logout']]) {
+  for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/me'], ['GET', '/api/prep'], ['GET', '/api/export'], ['POST', '/api/notes'], ['PUT', '/api/notes/1'], ['POST', '/api/sessions'], ['POST', '/api/sessions/1/draft'], ['PUT', '/api/settings'], ['POST', '/api/moods'], ['DELETE', '/api/moods/1'], ['POST', '/api/logout']]) {
     const r = await req(p, { method: m, body: m === 'GET' ? undefined : {} });
     ok(r.status === 401 && !/TEST/.test(r.text), `unauthenticated ${m} ${p} -> 401`, r.status);
   }
@@ -117,12 +117,49 @@ if (phase === 'main') {
   ok(ex.status === 200 && /attachment; filename="notes-backup-/.test(ex.headers.get('content-disposition') || '') && ex.data.notes.length >= 3 && ex.data.sessions.length >= 1 && ex.data.items.length >= 2, 'JSON export has notes, sessions, items');
   ok(ex.headers.get('cache-control') === 'no-store', 'export is no-store');
   ok((await req('/api/notes/999999', { method: 'PUT', cookie: c, body: { text: 'x' } })).status === 404, 'unknown note -> 404');
+  // mood check-ins, streak, insights
+  const today = st1.today;
+  const m1 = await req('/api/moods', { method: 'POST', cookie: c, body: { score: 4, note: '  TEST feeling   steady  ' } });
+  ok(m1.status === 201 && m1.data.day === today && m1.data.phase === null, 'daily check-in saved for today (Chicago)', m1.status);
+  const mp = await req('/api/moods', { method: 'POST', cookie: c, body: { score: 2, note: 'TEST PRIVATE heron', private: true } });
+  ok(mp.status === 201, 'private check-in saved');
+  const yday = new Date(Date.parse(today + 'T12:00:00Z') - 864e5).toISOString().slice(0, 10);
+  ok((await req('/api/moods', { method: 'POST', cookie: c, body: { score: 3, day: yday } })).status === 201, 'check-in for an earlier day');
+  for (const [b, why] of [[{ score: 0 }, 'score 0'], [{ score: 6 }, 'score 6'], [{ score: 2.5 }, 'score 2.5'], [{ score: 'x' }, 'score text'], [{ score: 3, day: '2099-01-01' }, 'future day'], [{ score: 3, day: '2026-02-30' }, 'bad day'], [{ score: 3, phase: 'during', session_id: sid }, 'bad phase'], [{ score: 3, phase: 'before' }, 'phase without session'], [{ score: 3, session_id: sid }, 'session without phase'], [{ score: 3, phase: 'after', session_id: 999999 }, 'unknown session']]) {
+    ok((await req('/api/moods', { method: 'POST', cookie: c, body: b })).status === 400, `mood rejected: ${why}`);
+  }
+  const b1 = await req('/api/moods', { method: 'POST', cookie: c, body: { score: 1, phase: 'before', session_id: sid } });
+  const b2 = await req('/api/moods', { method: 'POST', cookie: c, body: { score: 2, phase: 'before', session_id: sid } });
+  const a1 = await req('/api/moods', { method: 'POST', cookie: c, body: { score: 5, phase: 'after', session_id: sid } });
+  ok(b1.status === 201 && b2.status === 201 && a1.status === 201, 'before/after moods saved on a session');
+  const st3 = (await req('/api/state', { cookie: c })).data;
+  ok(st3.moods.filter((x) => x.session_id === sid && x.phase === 'before').map((x) => x.score).join() === '2', 'a new "before" mood replaces the old one for that session');
+  ok(st3.moods.find((x) => x.id === m1.data.id).note === 'TEST feeling steady', 'check-in note trimmed to one line');
+  ok(st3.insights.streak.current >= 2 && st3.insights.streak.today && st3.insights.streak.checkedInToday, 'streak counts today and yesterday', JSON.stringify(st3.insights.streak));
+  const row = st3.insights.beforeAfter.rows.find((r) => r.id === sid);
+  ok(row && row.before === 2 && row.after === 5 && row.change === 3, 'insights: before vs after for the session', JSON.stringify(row));
+  ok(st3.insights.byDay.some((d) => d.day === today) && st3.insights.byDay.some((d) => d.day === yday), 'insights: mood by day');
+  ok(st3.insights.words.length > 0 && st3.insights.words.every((w) => !['the', 'and', 'i'].includes(w.word)), 'insights: top words without stopwords');
+  const pm = (await req('/api/prep', { cookie: c })).data;
+  ok(pm.mood && !JSON.stringify(pm).includes('heron'), 'prep sheet leaves out private check-ins');
+  const ed = await req('/api/moods/' + m1.data.id, { method: 'PUT', cookie: c, body: { score: 5, private: true } });
+  ok(ed.status === 200 && ed.data.mood.score === 5 && ed.data.mood.private === 1, 'edit a check-in');
+  ok((await req('/api/moods/' + m1.data.id, { method: 'PUT', cookie: c, body: { score: 9 } })).status === 400, 'edit rejects score 9');
+  ok((await req('/api/moods/999999', { method: 'DELETE', cookie: c })).status === 404, 'unknown check-in -> 404');
+  ok((await req('/api/moods', { method: 'POST', body: { score: 3 }, headers: { 'content-type': 'application/json', cookie: c, origin: ORIGIN } })).status === 403, 'mood without X-Notes header -> 403');
+  const exm = await req('/api/export', { cookie: c });
+  ok(Array.isArray(exm.data.mood_checkins) && exm.data.mood_checkins.length === 5, 'JSON export includes mood check-ins', exm.data.mood_checkins && exm.data.mood_checkins.length);
+  ok((await req('/api/moods/' + mp.data.id, { method: 'DELETE', cookie: c })).status === 200, 'delete a check-in');
+
   // clean this phase's rows
   for (const s of (await req('/api/state', { cookie: c })).data.sessions) await req('/api/sessions/' + s.id, { method: 'DELETE', cookie: c });
   for (const n of [n1, n2, n3]) await req('/api/notes/' + n.data.id, { method: 'DELETE', cookie: c });
   await req('/api/settings', { method: 'PUT', cookie: c, body: { therapist: '' } });
+  const st4 = (await req('/api/state', { cookie: c })).data;
+  ok(st4.moods.filter((x) => x.phase).length === 0 && st4.moods.length === 4, 'deleting a session keeps its moods as plain check-ins', st4.moods.length);
+  for (const x of st4.moods) await req('/api/moods/' + x.id, { method: 'DELETE', cookie: c });
   const st2 = (await req('/api/state', { cookie: c })).data;
-  ok(!st2.notes.length && !st2.sessions.length && !st2.items.length, 'deleted this phase\'s TEST data');
+  ok(!st2.notes.length && !st2.sessions.length && !st2.items.length && !st2.moods.length, 'deleted this phase\'s TEST data');
 
   // logout + sign out everywhere
   const d2 = await login();

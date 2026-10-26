@@ -51,6 +51,18 @@ let draftText = '';
   const nav = await p.$eval('#tabs', (e) => getComputedStyle(e).position);
   ok(nav === 'fixed', 'phone: bottom tab bar', nav);
 
+  // daily mood check-in + streak + in-app nudge
+  ok(await p.isVisible('#nudgeCheckin'), 'phone: "Check in today" nudge when nothing logged today');
+  ok(await p.isDisabled('#moodSave'), 'phone: Save waits for a mood tap');
+  await p.click('#checkinCard [data-mood="4"]');
+  ok(await p.getAttribute('#checkinCard [data-mood="4"]', 'aria-pressed') === 'true', 'phone: tapping 4 selects it');
+  await p.fill('#moodNote', 'TEST feeling steady');
+  await p.click('#moodSave');
+  await p.waitForSelector('#streak');
+  ok(/^\d+-day streak$/.test(await p.textContent('#streak')) && !(await p.isVisible('#nudgeCheckin')), 'phone: check-in saved, streak shown, nudge gone', await p.textContent('#streak'));
+  ok(/4 · Good/.test(await p.textContent('#moodToday')) && (await p.inputValue('#moodNote')) === '', 'phone: today\'s check-in listed, note box cleared');
+  ok(await p.$eval('#moodNote', (e) => e.type === 'text' && !e.readOnly), 'phone: check-in note is a normal text box (keyboard dictation works)');
+
   // add notes from the composer
   await p.click('#homeAdd');
   ok(await p.isVisible('#compose') && await p.evaluate(() => document.activeElement.id === 'compose'), 'phone: Add a note opens This week with the composer focused');
@@ -123,6 +135,30 @@ let draftText = '';
   ok(!(await p.locator('#includeList [data-inc]').allTextContents()).some((t) => /private takeaway/.test(t)), 'phone: private takeaway is locked out of the AI include list');
   await p.evaluate(() => scrollTo(0, 0)); await p.screenshot({ path: `${SHOTS}/session-390.png` });
 
+  // guided prompts + before/after mood on the session
+  await p.click('#beforeCard [data-before="2"]');
+  await p.waitForSelector('#beforeCard [data-before="2"].on');
+  ok(true, 'phone: mood before the session saved');
+  await p.fill('#pr-after-stuck', 'TEST draft kept across re-render');
+  await p.fill('#pr-before-weigh', 'TEST Work deadlines piling up');
+  await p.locator('#beforeCard .prompt', { has: p.locator('#pr-before-weigh') }).locator('[data-kind=topic]').click();
+  await p.waitForFunction(() => [...document.querySelectorAll('#sessTopics .txt')].some((e) => /Work deadlines piling up/.test(e.textContent)));
+  ok((await p.inputValue('#pr-before-weigh')) === '', 'phone: before-prompt answer becomes a topic with one tap (box cleared)');
+  ok((await p.inputValue('#pr-after-stuck')) === 'TEST draft kept across re-render', 'phone: unsent prompt text survives the re-render');
+  await p.click('#afterCard [data-after="4"]');
+  await p.waitForSelector('#afterCard [data-after="4"].on');
+  await p.fill('#pr-after-stuck', 'TEST Small steps still count');
+  await p.locator('#afterCard .prompt', { has: p.locator('#pr-after-stuck') }).locator('[data-kind=takeaway]').click();
+  await p.waitForFunction(() => [...document.querySelectorAll('#tkList .txt')].some((e) => /Small steps still count/.test(e.textContent)));
+  await p.fill('#pr-after-try', 'TEST Take a short walk after work');
+  await p.locator('#afterCard .prompt', { has: p.locator('#pr-after-try') }).locator('[data-kind=homework]').click();
+  await p.waitForFunction(() => [...document.querySelectorAll('#hwList .txt')].some((e) => /short walk/.test(e.textContent)));
+  ok(true, 'phone: after-prompt answers become a takeaway and homework with one tap');
+  await p.evaluate(() => { document.querySelector('#toast').hidden = true; scrollTo(0, document.querySelector('#beforeCard').getBoundingClientRect().top + scrollY - 70); });
+  await p.screenshot({ path: `${SHOTS}/session-before-390.png` });
+  await p.evaluate(() => { scrollTo(0, document.querySelector('#afterCard').getBoundingClientRect().top + scrollY - 70); });
+  await p.screenshot({ path: `${SHOTS}/session-after-390.png` });
+
   const aiEnabled = await p.isEnabled('#draftBtn');
   if (aiEnabled) {
     await p.check('input[name=tone][value=warm]', { force: true });
@@ -144,6 +180,19 @@ let draftText = '';
     out.push('SKIP AI draft (no AI binding on this server)');
     await p.locator('#summaryCard').screenshot({ path: `${SHOTS}/summary-390-local.png` });
   }
+
+  // insights
+  await tab(p, 'insights');
+  ok(await p.isVisible('#moodChart circle.pt'), 'phone: mood chart has a point for today');
+  ok(await p.isVisible('#baChart') && /\+2/.test(await p.textContent('#baChart')) && /\+2/.test(await p.textContent('#baSummary')), 'phone: before vs after shows +2 for the session');
+  const words = await p.$$eval('#wordsChart text.label', (ts) => ts.map((t) => t.textContent).filter((x) => !/^\d+$/.test(x)));
+  ok(words[0] === 'test' && words.length > 3 && !words.some((w) => ['the', 'and', 'i', 'has', 'been'].includes(w)), 'phone: recurring words listed without stopwords', words.join(','));
+  ok(/TEST feeling steady/.test(await p.textContent('#moodList')), 'phone: recent check-ins listed');
+  ok(await p.$eval('#moodChart', (e) => e.getBoundingClientRect().width <= 390), 'phone: chart fits the screen');
+  await p.check('input[name=range][value="0"]', { force: true });
+  ok(await p.isVisible('#moodChart'), 'phone: range switch re-draws the chart');
+  await p.evaluate(() => { document.querySelector('#toast').hidden = true; scrollTo(0, 0); });
+  await p.screenshot({ path: `${SHOTS}/insights-390.png`, fullPage: true });
 
   await tab(p, 'home');
   ok(/10-minute check-in/.test(await p.textContent('#homeHw')), 'phone: open homework shows on home');
@@ -197,8 +246,11 @@ let draftText = '';
   await p.waitForSelector('#wkCovered [data-note]:has-text("Sleep schedule")');
   ok(true, 'desktop: check off a topic from This week');
   await tab(p, 'home');
-  await p.locator('#homeHw [data-act=done]').check();
-  await p.waitForFunction(() => !document.querySelector('#homeHw'));
+  while (await p.locator('#homeHw [data-act=done]').count()) {
+    const n = await p.locator('#homeHw [data-act=done]').count();
+    await p.locator('#homeHw [data-act=done]').first().check();
+    await p.waitForFunction((k) => document.querySelectorAll('#homeHw [data-act=done]').length < k, n);
+  }
   ok(true, 'desktop: checking homework done removes it from home');
   // dark mode
   await tab(p, 'settings');
@@ -209,6 +261,30 @@ let draftText = '';
   await p.screenshot({ path: `${SHOTS}/home-1280-dark.png` });
   await tab(p, 'settings');
   await p.check('input[name=theme][value=auto]', { force: true });
+  // insights at desktop width
+  await tab(p, 'insights');
+  const icols = await p.$eval('.insights-grid', (e) => getComputedStyle(e).gridTemplateColumns.split(' ').length);
+  ok(icols === 2 && await p.isVisible('#moodChart') && await p.isVisible('#baChart'), 'desktop: insights in two columns with charts', icols);
+  await p.evaluate(() => { document.querySelector('#toast').hidden = true; scrollTo(0, 0); });
+  await p.screenshot({ path: `${SHOTS}/insights-1280.png`, fullPage: true });
+  // session-prep nudge for a session tomorrow
+  await p.evaluate(async () => {
+    const st = await (await fetch('/api/state')).json();
+    const t = new Date(Date.parse(st.today + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10);
+    await fetch('/api/sessions', { method: 'POST', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: JSON.stringify({ date: t }) });
+  });
+  await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  ok(/tomorrow/.test(await p.textContent('#nudgePrep')), 'desktop: "Get ready" nudge for a session tomorrow');
+  ok(!(await p.isVisible('#nudgeCheckin')), 'desktop: no check-in nudge (already checked in today)');
+  await p.screenshot({ path: `${SHOTS}/home-1280-nudge.png` });
+  await p.click('#nudgePrepBtn');
+  await p.waitForSelector('#tab-sessions:not([hidden]) #beforeCard');
+  ok(/Tomorrow/.test(await p.textContent('#tab-sessions h2')), 'desktop: Get ready opens the session with the before questions');
+  await p.click('#beforeCard [data-before="3"]');
+  await p.waitForSelector('#beforeCard [data-before="3"].on');
+  await tab(p, 'home');
+  ok(!(await p.isVisible('#nudgePrep')), 'desktop: nudge gone after a before-session check-in');
+  await tab(p, 'settings');
   ok(external.length === 0, 'desktop: no third-party requests', external.join(' '));
   ok(errors.length === 0, 'desktop: no console errors', errors.join(' | '));
 
@@ -218,9 +294,10 @@ let draftText = '';
     const st = await (await fetch('/api/state')).json();
     for (const s of st.sessions) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
     for (const n of st.notes) await fetch('/api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{}' });
+    for (const m of st.moods) await fetch('/api/moods/' + m.id, { method: 'DELETE', headers: H, body: '{}' });
     await fetch('/api/settings', { method: 'PUT', headers: H, body: JSON.stringify({ therapist: '' }) });
     const a = await (await fetch('/api/state')).json();
-    return a.notes.length + a.sessions.length + a.items.length + (a.settings.therapist ? 1 : 0);
+    return a.notes.length + a.sessions.length + a.items.length + a.moods.length + (a.settings.therapist ? 1 : 0);
   });
   ok(left === 0, 'desktop: TEST data deleted', left);
   await p.click('#lock2');

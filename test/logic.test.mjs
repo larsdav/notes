@@ -1,7 +1,7 @@
 // Unit tests for the pure logic: carry-over, prep sheet, privacy in the AI prompt, sessions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, sessionValid, SYSTEM_PROMPT, IDLE_MS, KEEP_IDLE_MS, ABS_MS } from '../src/logic.js';
+import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, sessionValid, SYSTEM_PROMPT, IDLE_MS, KEEP_IDLE_MS, ABS_MS, streakInfo, moodByDay, beforeAfter, topWords, insights, moodSince } from '../src/logic.js';
 
 // Chicago noon on a day, as epoch ms (CDT/CST handled by picking UTC 17:00/18:00, both still that day)
 const at = (day, hh = 12) => Date.parse(`${day}T${String(hh + 5).padStart(2, '0')}:00:00Z`);
@@ -132,4 +132,85 @@ test('auth session expiry: 30 min idle, 14 days kept, 30-day cap', () => {
   assert.ok(!sessionValid({ created_at: now - 15 * 864e5, last_seen: now - KEEP_IDLE_MS - 1e3, keep: 1 }, now));
   assert.ok(!sessionValid({ created_at: now - ABS_MS - 1e3, last_seen: now, keep: 1 }, now));
   assert.ok(!sessionValid(null, now));
+});
+
+// ---------- mood check-ins, streaks, insights ----------
+const mood = (id, day, score, o = {}) => ({ id, day, score, note: '', private: 0, session_id: null, phase: null, created_at: at(day) + id, ...o });
+
+test('streak: consecutive Chicago days with a check-in or a note', () => {
+  const today = '2026-10-25';
+  assert.deepEqual(streakInfo([], [], today), { current: 0, longest: 0, today: false, checkedInToday: false });
+  // check-ins on 23 and 24, a note today -> 3 days, alive and logged today (but no mood today)
+  let s = streakInfo([mood(1, '2026-10-23', 3), mood(2, '2026-10-24', 4)], [note(1, '2026-10-25')], today);
+  assert.deepEqual(s, { current: 3, longest: 3, today: true, checkedInToday: false });
+  // nothing yet today: a streak ending yesterday is still alive
+  s = streakInfo([mood(1, '2026-10-23', 3), mood(2, '2026-10-24', 4)], [], today);
+  assert.equal(s.current, 2); assert.equal(s.today, false);
+  // a gap of a whole day breaks it; longest remembers the older run
+  s = streakInfo([mood(1, '2026-10-10', 3), mood(2, '2026-10-11', 3), mood(3, '2026-10-12', 3), mood(4, '2026-10-23', 4)], [], today);
+  assert.equal(s.current, 0); assert.equal(s.longest, 3);
+  // several check-ins on one day count once; future days are ignored
+  s = streakInfo([mood(1, today, 2), mood(2, today, 5), mood(3, '2026-10-26', 3)], [], today);
+  assert.deepEqual(s, { current: 1, longest: 1, today: true, checkedInToday: true });
+  // across the fall-back DST change and a month boundary
+  s = streakInfo([mood(1, '2026-10-31', 3), mood(2, '2026-11-01', 3), mood(3, '2026-11-02', 3)], [], '2026-11-02');
+  assert.equal(s.current, 3);
+  // a note written at 11:30 PM Chicago counts for that day, not the next UTC day
+  s = streakInfo([mood(1, '2026-10-25', 3)], [{ ...note(9, '2026-10-24'), created_at: Date.parse('2026-10-25T04:30:00Z') }], today);
+  assert.equal(s.current, 2);
+});
+
+test('mood by day: daily averages, oldest first', () => {
+  const r = moodByDay([mood(1, '2026-10-24', 2), mood(2, '2026-10-22', 5), mood(3, '2026-10-24', 3)]);
+  assert.deepEqual(r, [{ day: '2026-10-22', avg: 5, n: 1 }, { day: '2026-10-24', avg: 2.5, n: 2 }]);
+  assert.deepEqual(moodByDay([]), []);
+});
+
+test('before vs after per session, newest first, latest check-in per phase wins', () => {
+  const sessions = [ses(1, '2026-10-13'), ses(2, '2026-10-20'), ses(3, '2026-10-27')];
+  const moods = [
+    mood(1, '2026-10-13', 2, { session_id: 1, phase: 'before' }), mood(2, '2026-10-13', 4, { session_id: 1, phase: 'after' }),
+    mood(3, '2026-10-20', 3, { session_id: 2, phase: 'before' }), mood(4, '2026-10-20', 1, { session_id: 2, phase: 'before', created_at: at('2026-10-20') + 99 }),
+    mood(5, '2026-10-20', 2, { session_id: 2, phase: 'after' }),
+    mood(6, '2026-10-21', 5), // daily, no session
+  ];
+  const r = beforeAfter(moods, sessions);
+  assert.deepEqual(r.rows.map((x) => [x.id, x.before, x.after, x.change]), [[2, 1, 2, 1], [1, 2, 4, 2]]);
+  assert.equal(r.pairs, 2); assert.equal(r.avgChange, 1.5);
+  const one = beforeAfter([mood(1, '2026-10-27', 3, { session_id: 3, phase: 'before' })], sessions);
+  assert.deepEqual(one.rows[0], { id: 3, date: '2026-10-27', before: 3, after: null, change: null });
+  assert.equal(one.avgChange, null);
+});
+
+test('top words: stopwords ignored, counted once per note, ties alphabetical', () => {
+  const w = topWords(["I can't sleep and work is stressful", 'Work work work, and my sleep', "Shelbi's birthday; sleep again", 'The the and of a'], 3);
+  assert.deepEqual(w, [{ word: 'sleep', count: 3 }, { word: 'work', count: 2 }, { word: 'birthday', count: 1 }]);
+  assert.ok(topWords(["Shelbi's"]).some((x) => x.word === 'shelbi'));
+  assert.deepEqual(topWords(['', null, 'and the']), []);
+});
+
+test('insights bundle: 7-day averages and totals', () => {
+  const today = '2026-10-25';
+  const moods = [mood(1, '2026-10-25', 4), mood(2, '2026-10-20', 2), mood(3, '2026-10-15', 1), mood(4, '2026-10-12', 3)];
+  const I = insights(moods, [note(1, '2026-10-25', { text: 'TEST chores chores' })], [], today);
+  assert.equal(I.avg7, 3); assert.equal(I.avgPrev7, 2); assert.equal(I.total, 4);
+  assert.equal(I.streak.current, 1); assert.equal(I.byDay.length, 4);
+  assert.deepEqual(I.words.map((x) => x.word), ['chores', 'test']);
+  assert.equal(insights([], [], [], today).avg7, null);
+});
+
+test('prep sheet mood: private check-ins and their notes never appear', () => {
+  const moods = [mood(1, '2026-10-21', 2, { note: 'TEST rough morning' }), mood(2, '2026-10-22', 4, { note: 'TEST PRIVATE heron', private: 1 }), mood(3, '2026-10-23', 5), mood(4, '2026-10-19', 1)];
+  const m = moodSince(moods, '2026-10-20', '2026-10-25');
+  assert.deepEqual({ n: m.n, hidden: m.hidden, avg: m.avg, low: m.low, high: m.high }, { n: 2, hidden: 1, avg: 3.5, low: 2, high: 5 });
+  assert.deepEqual(m.notes, [{ day: '2026-10-21', score: 2, note: 'TEST rough morning' }]);
+  const p = prepSheet([], [ses(1, '2026-10-20', { discussed: 'TEST' })], [], '2026-10-25', '', moods);
+  assert.equal(p.mood.n, 2); assert.equal(p.mood.since, '2026-10-20'); assert.equal(p.hiddenPrivate, 1);
+  assert.ok(!JSON.stringify(p).includes('heron'));
+  assert.equal(prepSheet([], [], [], '2026-10-25').mood.n, 0); // no moods -> nothing, no crash
+});
+
+test('AI prompt never includes mood check-ins', () => {
+  const p = buildSummaryPrompt({ session: ses(1, '2026-10-20', { discussed: 'TEST talk' }), items: [], notes: [], moods: [mood(1, '2026-10-20', 1, { note: 'TEST osprey', session_id: 1, phase: 'before' })] });
+  assert.ok(!JSON.stringify(p.messages).includes('osprey'));
 });

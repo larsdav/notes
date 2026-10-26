@@ -1,6 +1,6 @@
 // Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, dayOf, validDay, sessionValid, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError } from './logic.js';
+import { TZ, dayOf, validDay, sessionValid, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES } from './logic.js';
 
 const COOKIE = '__Host-wn';
 const MAX_FAILS = 5, FAIL_WINDOW_MS = 15 * 60e3;   // per IP (IPv6 grouped by /64)
@@ -9,7 +9,7 @@ const GLOBAL_FAILS = 20, GLOBAL_WINDOW_MS = 60e3;   // hard throttle
 const KEEP_COOKIE_S = 30 * 86400;
 const AI_MODEL = '@cf/openai/gpt-oss-120b';
 const DRAFTS_PER_DAY = 20;
-const LIM = { note: 4000, discussed: 20000, item: 1000, summary: 10000, therapist: 80 };
+const LIM = { note: 4000, discussed: 20000, item: 1000, summary: 10000, therapist: 80, mood: 200 };
 const enc = new TextEncoder();
 
 // ---------- headers ----------
@@ -130,13 +130,14 @@ const str = (v, max) => (typeof v === 'string' ? v.replace(/\r/g, '').slice(0, m
 const bit = (v) => (v ? 1 : 0);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 async function loadAll(env) {
-  const [n, s, i, st] = await env.DB.batch([
+  const [n, s, i, st, mo] = await env.DB.batch([
     env.DB.prepare('SELECT id, text, starred, private, covered_at, covered_session_id, created_at, updated_at FROM notes ORDER BY created_at DESC LIMIT 2000'),
     env.DB.prepare('SELECT id, date, discussed, discussed_private, summary, summary_tone, summary_at, created_at, updated_at FROM therapy_sessions ORDER BY date DESC, id DESC LIMIT 500'),
     env.DB.prepare('SELECT id, session_id, kind, text, private, done, done_at, created_at FROM items ORDER BY id LIMIT 5000'),
     env.DB.prepare('SELECT key, value FROM settings'),
+    env.DB.prepare('SELECT id, day, score, note, private, session_id, phase, created_at FROM mood_checkins ORDER BY day, created_at LIMIT 10000'),
   ]);
-  return { notes: n.results, sessions: s.results, items: i.results, settings: Object.fromEntries(st.results.map((r) => [r.key, r.value])) };
+  return { notes: n.results, sessions: s.results, items: i.results, moods: mo.results, settings: Object.fromEntries(st.results.map((r) => [r.key, r.value])) };
 }
 async function state(env) {
   const d = await loadAll(env);
@@ -145,8 +146,9 @@ async function state(env) {
   return {
     tz: TZ, now, today,
     settings: { therapist: d.settings.therapist || '' },
-    notes: d.notes, sessions: d.sessions, items: d.items,
+    notes: d.notes, sessions: d.sessions, items: d.items, moods: d.moods,
     week: weekView(d.notes, d.sessions, d.items, today),
+    insights: insights(d.moods, d.notes, d.sessions, today),
     ai: { model: AI_MODEL, draftsToday: u ? u.drafts : 0, limit: DRAFTS_PER_DAY, enabled: !!env.AI },
   };
 }
@@ -214,12 +216,12 @@ async function api(request, env, url) {
   }
   if (p === '/api/prep' && m === 'GET') {
     const d = await loadAll(env);
-    return json(prepSheet(d.notes, d.sessions, d.items, dayOf(now), d.settings.therapist || ''));
+    return json(prepSheet(d.notes, d.sessions, d.items, dayOf(now), d.settings.therapist || '', d.moods));
   }
   if (p === '/api/export' && m === 'GET') {
     const d = await loadAll(env);
     const stamp = dayOf(now);
-    return json({ app: 'Notes', exported_at: new Date(now).toISOString(), tz: TZ, settings: d.settings, notes: d.notes, sessions: d.sessions, items: d.items }, 200, { 'content-disposition': `attachment; filename="notes-backup-${stamp}.json"` });
+    return json({ app: 'Notes', exported_at: new Date(now).toISOString(), tz: TZ, settings: d.settings, notes: d.notes, sessions: d.sessions, items: d.items, mood_checkins: d.moods }, 200, { 'content-disposition': `attachment; filename="notes-backup-${stamp}.json"` });
   }
 
   // notes
@@ -251,6 +253,42 @@ async function api(request, env, url) {
       await env.DB.prepare('UPDATE notes SET text = ?, starred = ?, private = ?, covered_at = ?, covered_session_id = ?, updated_at = ? WHERE id = ?')
         .bind(u.text, u.starred, u.private, u.covered_at, u.covered_session_id, now, id).run();
       return json({ ok: true, note: { id, ...u, updated_at: now } });
+    }
+  }
+
+  // mood check-ins. A before/after check-in replaces that session's earlier one for the same phase.
+  if (p === '/api/moods' && m === 'POST') {
+    const score = Number(body.score);
+    if (!Number.isInteger(score) || score < 1 || score > 5) return json({ error: 'Pick a mood from 1 to 5.' }, 400);
+    const today = dayOf(now);
+    const day = body.day == null ? today : body.day;
+    if (!validDay(day) || day > today) return json({ error: 'Pick a valid day (not in the future).' }, 400);
+    const phase = body.phase == null ? null : PHASES.includes(body.phase) ? body.phase : undefined;
+    if (phase === undefined) return json({ error: 'Unknown phase.' }, 400);
+    const sid = body.session_id == null ? null : Number(body.session_id);
+    if ((phase == null) !== (sid == null)) return json({ error: 'A before/after check-in needs a session.' }, 400);
+    if (sid != null && !(await env.DB.prepare('SELECT id FROM therapy_sessions WHERE id = ?').bind(sid).first())) return json({ error: 'Unknown session.' }, 400);
+    const note = (str(body.note, LIM.mood) || '').replace(/\s+/g, ' ').trim();
+    const ins = env.DB.prepare('INSERT INTO mood_checkins (day, score, note, private, session_id, phase, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+      .bind(day, score, note, bit(body.private), sid, phase, now);
+    const r = sid != null
+      ? (await env.DB.batch([env.DB.prepare('DELETE FROM mood_checkins WHERE session_id = ? AND phase = ?').bind(sid, phase), ins]))[1].results[0]
+      : await ins.first();
+    return json({ ok: true, id: r.id, day, score, phase, session_id: sid }, 201);
+  }
+  const mm = p.match(/^\/api\/moods\/(\d{1,12})$/);
+  if (mm) {
+    const id = Number(mm[1]);
+    const mo = await env.DB.prepare('SELECT * FROM mood_checkins WHERE id = ?').bind(id).first();
+    if (!mo) return json({ error: 'Not found' }, 404);
+    if (m === 'DELETE') { await env.DB.prepare('DELETE FROM mood_checkins WHERE id = ?').bind(id).run(); return json({ ok: true }); }
+    if (m === 'PUT') {
+      const u = { score: mo.score, note: mo.note, private: mo.private };
+      if (has(body, 'score')) { const sc = Number(body.score); if (!Number.isInteger(sc) || sc < 1 || sc > 5) return json({ error: 'Pick a mood from 1 to 5.' }, 400); u.score = sc; }
+      if (has(body, 'note')) u.note = (str(body.note, LIM.mood) || '').replace(/\s+/g, ' ').trim();
+      if (has(body, 'private')) u.private = bit(body.private);
+      await env.DB.prepare('UPDATE mood_checkins SET score = ?, note = ?, private = ? WHERE id = ?').bind(u.score, u.note, u.private, id).run();
+      return json({ ok: true, mood: { ...mo, ...u } });
     }
   }
 
@@ -287,6 +325,7 @@ async function api(request, env, url) {
       await env.DB.batch([
         env.DB.prepare('DELETE FROM items WHERE session_id = ?').bind(id),
         env.DB.prepare('UPDATE notes SET covered_session_id = NULL WHERE covered_session_id = ?').bind(id),
+        env.DB.prepare('UPDATE mood_checkins SET session_id = NULL, phase = NULL WHERE session_id = ?').bind(id), // keep the mood history
         env.DB.prepare('DELETE FROM therapy_sessions WHERE id = ?').bind(id),
       ]);
       return json({ ok: true });
