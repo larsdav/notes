@@ -122,7 +122,7 @@ export function buildSummaryPrompt({ session, items = [], notes = [], tone = 'wa
   if (homework.length) parts.push('Homework / goals I am working on:\n' + homework.map((i) => '- ' + clean(i.text)).join('\n'));
   const used = { discussed: !!discussed, topics: topics.length, takeaways: takeaways.length, homework: homework.length };
   if (!parts.length) return { empty: true, used };
-  const t = TONES[tone] ? tone : 'warm';
+  const t = Object.hasOwn(TONES, tone) ? tone : 'warm'; // not TONES[tone]: "constructor" would put a function into the prompt
   const user = `Length and tone: ${TONES[t]}\n\n<notes>\n${parts.join('\n\n')}\n</notes>\n\nWrite the message to Shelbi now.`;
   return { empty: false, tone: t, used, messages: [{ role: 'system', content: SYSTEM_PROMPT }, { role: 'user', content: user }] };
 }

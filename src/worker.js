@@ -102,24 +102,27 @@ async function login(request, env) {
   if (!env.PASSWORD_HASH) return json({ error: 'Sign-in is not configured yet.' }, 503);
   const ip = ipKey(request.headers.get('cf-connecting-ip'));
   const now = Date.now();
-  const [mine, total, recent] = await env.DB.batch([
+  // Record this attempt and count in one batch (a D1 transaction) before checking the password. Counting first and
+  // recording only after a wrong password let a burst of parallel requests all read the same count and get through.
+  const [ins, mine, total, recent] = await env.DB.batch([
+    env.DB.prepare('INSERT INTO login_attempts (ip, at) VALUES (?, ?) RETURNING id').bind(ip, now),
     env.DB.prepare('SELECT COUNT(*) AS n, MIN(at) AS first FROM login_attempts WHERE ip = ? AND at > ?').bind(ip, now - FAIL_WINDOW_MS),
     env.DB.prepare('SELECT COUNT(*) AS n, MIN(at) AS first FROM login_attempts WHERE at > ?').bind(now - FAIL_WINDOW_MS),
     env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE at > ?').bind(now - GLOBAL_WINDOW_MS),
   ]);
-  const m0 = mine.results[0], t0 = total.results[0];
-  if (recent.results[0].n >= GLOBAL_FAILS) return json({ error: 'Too many sign-in attempts right now. Try again in a minute.', locked: true }, 429, { 'retry-after': '60' });
-  const lockedBy = m0.n >= MAX_FAILS ? m0 : t0.n >= TOTAL_FAILS ? t0 : null;
-  if (lockedBy) {
+  const m0 = mine.results[0], t0 = total.results[0]; // both include this attempt
+  const busy = recent.results[0].n > GLOBAL_FAILS;
+  const lockedBy = m0.n > MAX_FAILS ? m0 : t0.n > TOTAL_FAILS ? t0 : null;
+  if (busy || lockedBy) {
+    // a refused attempt checks nothing, so it doesn't stretch the lockout
+    await env.DB.prepare('DELETE FROM login_attempts WHERE id = ?').bind(ins.results[0].id).run();
+    if (busy) return json({ error: 'Too many sign-in attempts right now. Try again in a minute.', locked: true }, 429, { 'retry-after': '60' });
     const wait = Math.max(1, Math.ceil((lockedBy.first + FAIL_WINDOW_MS - now) / 60e3));
     return json({ error: `Too many tries. Please wait about ${wait} minute${wait === 1 ? '' : 's'} and try again.`, locked: true }, 429, { 'retry-after': String(wait * 60) });
   }
   if (!(await passwordMatches(body.password, env.PASSWORD_HASH))) {
-    await env.DB.batch([
-      env.DB.prepare('INSERT INTO login_attempts (ip, at) VALUES (?, ?)').bind(ip, now),
-      env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(now - 86400e3),
-    ]);
-    const left = Math.min(MAX_FAILS - m0.n, TOTAL_FAILS - t0.n) - 1;
+    await env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(now - 86400e3).run();
+    const left = Math.min(MAX_FAILS - m0.n, TOTAL_FAILS - t0.n);
     return json({ error: left > 0 ? `That password didn't work. ${left} ${left === 1 ? 'try' : 'tries'} left.` : "That password didn't work. Sign-in is paused for 15 minutes." }, 401);
   }
   const keep = body.keep ? 1 : 0;
@@ -136,13 +139,15 @@ async function login(request, env) {
 const str = (v, max) => (typeof v === 'string' ? v.replace(/\r/g, '').slice(0, max) : null);
 const bit = (v) => (v ? 1 : 0);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
-async function loadAll(env) {
+// The limits keep the app's responses small; the backup (all = true) must never leave rows out.
+async function loadAll(env, all = false) {
+  const lim = (n) => (all ? '' : ` LIMIT ${n}`);
   const [n, s, i, st, mo] = await env.DB.batch([
-    env.DB.prepare('SELECT id, text, starred, private, covered_at, covered_session_id, created_at, updated_at FROM notes ORDER BY created_at DESC LIMIT 2000'),
-    env.DB.prepare('SELECT id, date, discussed, discussed_private, summary, summary_tone, summary_at, created_at, updated_at FROM therapy_sessions ORDER BY date DESC, id DESC LIMIT 500'),
-    env.DB.prepare('SELECT id, session_id, kind, text, private, done, done_at, created_at FROM items ORDER BY id LIMIT 5000'),
+    env.DB.prepare('SELECT id, text, starred, private, covered_at, covered_session_id, created_at, updated_at FROM notes ORDER BY created_at DESC' + lim(2000)),
+    env.DB.prepare('SELECT id, date, discussed, discussed_private, summary, summary_tone, summary_at, created_at, updated_at FROM therapy_sessions ORDER BY date DESC, id DESC' + lim(500)),
+    env.DB.prepare('SELECT id, session_id, kind, text, private, done, done_at, created_at FROM items ORDER BY id' + lim(5000)),
     env.DB.prepare('SELECT key, value FROM settings'),
-    env.DB.prepare('SELECT id, day, score, note, private, session_id, phase, created_at FROM mood_checkins ORDER BY day, created_at LIMIT 10000'),
+    env.DB.prepare('SELECT id, day, score, note, private, session_id, phase, created_at FROM mood_checkins ORDER BY day, created_at' + lim(10000)),
   ]);
   return { notes: n.results, sessions: s.results, items: i.results, moods: mo.results, settings: Object.fromEntries(st.results.map((r) => [r.key, r.value])) };
 }
@@ -232,7 +237,7 @@ async function api(request, env, url) {
     return json(prepSheet(d.notes, d.sessions, d.items, dayOf(now), d.settings.therapist || '', d.moods));
   }
   if (p === '/api/export' && m === 'GET') {
-    const d = await loadAll(env);
+    const d = await loadAll(env, true);
     const stamp = dayOf(now);
     return json({ app: 'Notes', exported_at: new Date(now).toISOString(), tz: TZ, settings: d.settings, notes: d.notes, sessions: d.sessions, items: d.items, mood_checkins: d.moods }, 200, { 'content-disposition': `attachment; filename="notes-backup-${stamp}.json"` });
   }

@@ -230,3 +230,13 @@ test('AI prompt ignores a malformed exclude list instead of throwing', () => {
   assert.equal(buildSummaryPrompt({ session: s, exclude: { items: 5, notes: 'x' } }).empty, false);
   assert.equal(buildSummaryPrompt({ session: s, exclude: 'nope' }).used.discussed, true);
 });
+
+test('AI prompt falls back to warm for an unknown or prototype tone name', () => {
+  const s = ses(1, '2026-10-20', { discussed: 'TEST talk' });
+  for (const tone of ['constructor', '__proto__', 'toString', 'loud', undefined]) {
+    const p = buildSummaryPrompt({ session: s, tone });
+    assert.equal(p.tone, 'warm', String(tone));
+    assert.ok(!/function|\[object/.test(p.messages[1].content), String(tone));
+  }
+  assert.equal(buildSummaryPrompt({ session: s, tone: 'short' }).tone, 'short');
+});

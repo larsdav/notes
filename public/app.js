@@ -174,7 +174,7 @@ function renderHome() {
       ${todays.length ? `<p class="mood-today muted small" id="moodToday">Today: ${todays.map((m) => `${m.score} · ${MOOD[m.score]}${m.phase ? ` (${m.phase} session)` : ''}`).join('; ')}</p>` : '<p class="mood-today muted small">Tap a number. A one-line note is optional.</p>'}
       ${moodButtons(homeMood, 'mood')}
       <div class="add-row"><input type="text" id="moodNote" data-draft="home:moodNote" maxlength="200" enterkeyhint="done" placeholder="One line about it (optional)" aria-label="Check-in note"><button class="btn primary" id="moodSave" ${homeMood ? '' : 'disabled'}>Save</button></div>
-      <label class="check small"><input type="checkbox" id="moodPrivate"> Keep private (left off the prep sheet)</label>
+      <label class="check small"><input type="checkbox" id="moodPrivate" data-draft="home:moodPrivate"> Keep private (left off the prep sheet)</label>
     </div>
     <div class="home-grid">
       <div class="card"><div class="row-sb"><h3>Homework</h3><span class="muted small">${hw.length} open</span></div>
@@ -203,7 +203,7 @@ function renderHome() {
     $('#moodSave').disabled = true;
     try {
       await api('/api/moods', { method: 'POST', body: { score: homeMood, note: $('#moodNote').value, private: $('#moodPrivate').checked } });
-      homeMood = null; drafts.delete('home:moodNote');
+      homeMood = null; drafts.delete('home:moodNote'); drafts.delete('home:moodPrivate');
       toast('Checked in.');
       await load();
     } catch (e) { if (e.message !== 'signed out') toast(e.message); const b = $('#moodSave'); if (b) b.disabled = false; }
@@ -214,11 +214,13 @@ function renderHome() {
 function moodButtons(sel, attr, compact) {
   return `<div class="moods${compact ? ' compact' : ''}" role="group" aria-label="Mood from 1 (rough) to 5 (great)">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-${attr}="${n}" class="${sel === n ? 'on' : ''}" aria-pressed="${sel === n}" aria-label="${n}, ${MOOD[n]}"><b>${n}</b><span>${MOOD[n]}</span></button>`).join('')}</div>`;
 }
-// Text typed into check-in and prompt boxes survives re-renders (kept in memory only, never on the device).
+// Text typed into check-in and prompt boxes, and their "keep private" boxes, survive re-renders (kept in memory
+// only, never on the device). A private box that reset after each add would let the next answer go in un-private.
 function bindDrafts(root) {
   $$('[data-draft]', root).forEach((el) => {
-    if (drafts.has(el.dataset.draft)) el.value = drafts.get(el.dataset.draft);
-    el.addEventListener('input', () => drafts.set(el.dataset.draft, el.value));
+    const prop = el.type === 'checkbox' ? 'checked' : 'value';
+    if (drafts.has(el.dataset.draft)) el[prop] = drafts.get(el.dataset.draft);
+    el.addEventListener(prop === 'checked' ? 'change' : 'input', () => drafts.set(el.dataset.draft, el[prop]));
   });
 }
 function hwLi(i, showFrom) {
@@ -284,11 +286,11 @@ function bindNote(card) {
   }
 }
 
-// composer: autosaves as you type (creates the note on the first pause, then updates it)
+// composer: autosaves as you type (creates the note on the first pause, then updates it; clearing the box deletes it)
 let composeId = null;
 const composeSaver = autosaver(async (text) => {
   text = text.trim();
-  if (!text) return;
+  if (!text) { if (composeId != null) { await api('/api/notes/' + composeId, { method: 'DELETE' }); composeId = null; } return; }
   if (composeId == null) { const r = await api('/api/notes', { method: 'POST', body: { text, starred: $('#composeStar').checked, private: $('#composePrivate').checked } }); composeId = r.id; }
   else await api('/api/notes/' + composeId, { method: 'PUT', body: { text } });
 }, $('#composeStatus'), 1200);
@@ -298,7 +300,10 @@ for (const [el, key] of [['#composeStar', 'starred'], ['#composePrivate', 'priva
 }
 $('#composeAdd').addEventListener('click', async () => {
   const text = $('#compose').value.trim();
-  if (!text && composeId == null) { $('#compose').focus(); toast('Write something first.'); return; }
+  if (!text) {
+    if (composeId != null) { composeSaver.push(''); await composeSaver.flush(); await load().catch(() => {}); } // drop the autosaved note
+    $('#compose').focus(); toast('Write something first.'); return;
+  }
   $('#composeAdd').disabled = true;
   try {
     composeSaver.push($('#compose').value); await composeSaver.flush();
@@ -376,7 +381,7 @@ function renderSession(el, s) {
       <p class="muted small">How are you going in? Answer what helps, then tap once to turn an answer into a starred topic in This week.</p>
       <div class="sub">Mood going in</div>${moodButtons(phaseMood(s.id, 'before'), 'before', true)}
       ${promptBlock(s.id, 'before')}
-      <label class="check small"><input type="checkbox" id="beforePrivate"> Keep added topics private</label>
+      <label class="check small"><input type="checkbox" id="beforePrivate" data-draft="${s.id}:before:private"> Keep added topics private</label>
     </div>
 
     <div class="card"><h3>Topics covered</h3><p class="muted small">Check off what you talked about. Unchecked topics stay open and carry over.</p>
@@ -392,7 +397,7 @@ function renderSession(el, s) {
       <p class="muted small">How do you feel now? Tap once to turn an answer into a takeaway or homework below.</p>
       <div class="sub">Mood coming out</div>${moodButtons(phaseMood(s.id, 'after'), 'after', true)}
       ${promptBlock(s.id, 'after')}
-      <label class="check small"><input type="checkbox" id="afterPrivate"> Keep added items private</label>
+      <label class="check small"><input type="checkbox" id="afterPrivate" data-draft="${s.id}:after:private"> Keep added items private</label>
     </div>
 
     <div class="card"><h3>Key takeaways</h3>
