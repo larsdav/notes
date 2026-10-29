@@ -1,10 +1,13 @@
 // Writes code files for the Cloudflare MCP `execute` tool (API deploy without wrangler login).
-//   node scripts/mk-deploy.mjs schema | deploy | secret | sql "SQL..." [more SQL] | devvars
+//   node scripts/mk-deploy.mjs schema | deploy | secret | sql "SQL..." [more SQL] | devvars | hash
 // Files land in /tmp/wn-deploy/ and are passed to the tool as "$file:/tmp/wn-deploy/<name>.js".
-// secret.secret.js holds only a salted SHA-256 of NOTES_PASSWORD_DAVID (v1:<salt>:<hash>), mode 0600; shred it after use.
+// secret.secret.js holds only a salted PBKDF2 hash of NOTES_PASSWORD_DAVID (v2:<iterations>:<salt>:<hash>), mode 0600;
+// shred it after use. `hash` prints the same value for `| npx wrangler secret put PASSWORD_HASH --name weekly-notes`.
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import { createHash, randomBytes } from 'node:crypto';
-export const hashed = (pw) => { const salt = randomBytes(16).toString('hex'); return `v1:${salt}:${createHash('sha256').update(salt + pw).digest('hex')}`; };
+import { pbkdf2Sync, randomBytes } from 'node:crypto';
+// 30,000 rounds keeps a sign-in near 3 ms of CPU (Workers Free allows 10 ms); the Worker accepts up to 100,000.
+const ITERATIONS = 30000;
+export const hashed = (pw) => { const salt = randomBytes(16); return `v2:${ITERATIONS}:${salt.toString('hex')}:${pbkdf2Sync(pw, salt, ITERATIONS, 32, 'sha256').toString('hex')}`; };
 const root = new URL('..', import.meta.url).pathname;
 const DB = readFileSync(root + 'wrangler.toml', 'utf8').match(/database_id = "([0-9a-f-]{36})"/)[1];
 const NAME = 'weekly-notes';
@@ -33,6 +36,10 @@ return { uploaded: up.success, etag: up.result && up.result.etag, subdomain: sub
   writeFileSync(`${dir}/secret.secret.js`, `async () => { const r = await cloudflare.request({ method: 'PUT', path: \`/accounts/\${accountId}/workers/scripts/${NAME}/secrets\`, body: { name: 'PASSWORD_HASH', type: 'secret_text', text: ${JSON.stringify(hashed(pw))} } }); return { name: r.result && r.result.name, ok: r.success }; }`, { mode: 0o600 });
 } else if (cmd === 'sql') {
   writeFileSync(`${dir}/sql.js`, `async () => { const o = []; for (const sql of ${JSON.stringify(rest)}) { const r = await cloudflare.request({ method: 'POST', path: \`/accounts/\${accountId}/d1/database/${DB}/query\`, body: { sql } }); o.push({ sql: sql.slice(0, 80), rows: r.result[0].results.slice(0, 20), changes: r.result[0].meta.changes, written: r.result[0].meta.rows_written }); } return o; }`);
+} else if (cmd === 'hash') {
+  if (!process.env.NOTES_PASSWORD_DAVID) throw new Error('missing env NOTES_PASSWORD_DAVID');
+  process.stdout.write(hashed(process.env.NOTES_PASSWORD_DAVID));
+  process.exit(0);
 } else if (cmd === 'devvars') {
   writeFileSync(root + '.dev.vars', `PASSWORD_HASH="${hashed(process.env.NOTES_PASSWORD_DAVID)}"\n`, { mode: 0o600 });
 } else throw new Error('usage');

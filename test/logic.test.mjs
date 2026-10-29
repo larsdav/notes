@@ -1,7 +1,7 @@
 // Unit tests for the pure logic: carry-over, prep sheet, privacy in the AI prompt, sessions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, sessionValid, SYSTEM_PROMPT, IDLE_MS, KEEP_IDLE_MS, ABS_MS, streakInfo, moodByDay, beforeAfter, topWords, insights, moodSince, ipKey } from '../src/logic.js';
+import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, sessionValid, SYSTEM_PROMPT, IDLE_MS, KEEP_IDLE_MS, ABS_MS, streakInfo, moodByDay, beforeAfter, topWords, insights, moodSince, ipKey, cleanTags, tagInsights, nextRepeatDate, cleanBackup } from '../src/logic.js';
 
 // Chicago noon on a day, as epoch ms (CDT/CST handled by picking UTC 17:00/18:00, both still that day)
 const at = (day, hh = 12) => Date.parse(`${day}T${String(hh + 5).padStart(2, '0')}:00:00Z`);
@@ -239,4 +239,44 @@ test('AI prompt falls back to warm for an unknown or prototype tone name', () =>
     assert.ok(!/function|\[object/.test(p.messages[1].content), String(tone));
   }
   assert.equal(buildSummaryPrompt({ session: s, tone: 'short' }).tone, 'short');
+});
+
+test('mood tags: known tags only, once each; per-tag average against the overall one', () => {
+  assert.deepEqual(cleanTags(['work', 'sleep', 'work', 'nope', '__proto__']), ['sleep', 'work']);
+  assert.deepEqual(cleanTags('sleep'), []);
+  const ms = [mood(1, '2026-10-20', 2, { tags: ['sleep'] }), mood(2, '2026-10-21', 2, { tags: ['sleep', 'work'] }), mood(3, '2026-10-22', 5), mood(4, '2026-10-23', 5)];
+  assert.deepEqual(tagInsights(ms), [{ tag: 'sleep', n: 2, avg: 2, diff: -1.5 }, { tag: 'work', n: 1, avg: 2, diff: -1.5 }]);
+  assert.deepEqual(tagInsights([]), []);
+  assert.equal(insights(ms, [], [], '2026-10-23').tags.length, 2);
+});
+
+test('repeating sessions: next date steps from the latest session to today or later', () => {
+  const ss = [ses(1, '2026-10-01'), ses(2, '2026-10-15')];
+  assert.equal(nextRepeatDate(ss, 7, '2026-10-16'), '2026-10-22');
+  assert.equal(nextRepeatDate(ss, 7, '2026-10-22'), '2026-10-22');   // today is the day
+  assert.equal(nextRepeatDate(ss, 7, '2026-11-02'), '2026-11-05');   // skipped weeks stay on the same weekday
+  assert.equal(nextRepeatDate(ss, 14, '2026-10-16'), '2026-10-29');
+  assert.equal(nextRepeatDate(ss, 0, '2026-10-16'), null);
+  assert.equal(nextRepeatDate(ss, 5, '2026-10-16'), null);
+  assert.equal(nextRepeatDate([], 7, '2026-10-16'), null);
+});
+
+test('restore: a backup is checked row by row, bad rows are counted and dropped', () => {
+  assert.equal(cleanBackup({ app: 'Other' }), null);
+  assert.equal(cleanBackup(null), null);
+  const b = cleanBackup({
+    app: 'Notes',
+    settings: { therapist: '  TEST Dr  ', repeat_every: '7', repeat_made: '2026-10-01', other: 'x' },
+    notes: [{ id: 1, text: 'TEST a', starred: 1, private: 0, covered_at: null, covered_session_id: null, created_at: 1, updated_at: 1 }, { id: 2, text: '   ', created_at: 1, updated_at: 1 }, { id: -1, text: 'x', created_at: 1, updated_at: 1 }, 'junk'],
+    sessions: [{ id: 3, date: '2026-10-20', discussed: 'TEST d', summary: '', summary_tone: 'warm', created_at: 1, updated_at: 1 }, { id: 4, date: '2026-13-01', created_at: 1, updated_at: 1 }, { id: 5, date: '2026-10-20', summary_tone: 'constructor', created_at: 1, updated_at: 1 }],
+    items: [{ id: 6, session_id: 3, kind: 'homework', text: 'TEST hw', done: 1, done_at: 5, created_at: 1 }, { id: 7, session_id: 3, kind: 'other', text: 'x', created_at: 1 }],
+    mood_checkins: [{ id: 8, day: '2026-10-20', score: 4, note: '', session_id: null, phase: null, created_at: 1, tags: ['sleep', 'bogus'] }, { id: 9, day: '2026-10-20', score: 9, created_at: 1 }, { id: 10, day: '2026-10-20', score: 3, session_id: 3, phase: null, created_at: 1 }],
+    summary_versions: [{ id: 11, session_id: 3, text: 'TEST old', tone: null, created_at: 1 }, { id: 12, session_id: 3, text: '', created_at: 1 }],
+  });
+  assert.deepEqual([b.notes.length, b.sessions.length, b.items.length, b.moods.length, b.versions.length], [1, 1, 1, 1, 1]);
+  assert.equal(b.bad, 9);
+  assert.deepEqual(b.settings, { therapist: 'TEST Dr', repeat_every: '7' });
+  assert.deepEqual(b.moods[0].tags, ['sleep']);
+  assert.equal(b.notes[0].starred, 1);
+  assert.equal(b.items[0].private, 0);
 });

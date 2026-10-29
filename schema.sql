@@ -68,3 +68,29 @@ CREATE TABLE IF NOT EXISTS mood_checkins (
 );
 CREATE INDEX IF NOT EXISTS idx_mood_day ON mood_checkins(day);
 CREATE INDEX IF NOT EXISTS idx_mood_session ON mood_checkins(session_id);
+
+-- Tags on mood check-ins (the fixed list is MOOD_TAGS in src/logic.js). Never sent to the AI.
+CREATE TABLE IF NOT EXISTS mood_tags (mood_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (mood_id, tag)) WITHOUT ROWID;
+
+-- Earlier versions of a session's summary (the last 10 per session), kept when a draft or restore replaces it.
+CREATE TABLE IF NOT EXISTS summary_versions (
+  id INTEGER PRIMARY KEY,
+  session_id INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  tone TEXT,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_versions_session ON summary_versions(session_id);
+
+-- Passkeys (fingerprint / screen-lock sign-in). Only public keys are stored.
+CREATE TABLE IF NOT EXISTS passkeys (
+  id TEXT PRIMARY KEY,                       -- credential id, base64url
+  public_key TEXT NOT NULL,                  -- SPKI, base64url
+  alg INTEGER NOT NULL,                      -- -7 (ES256) | -257 (RS256)
+  name TEXT NOT NULL DEFAULT '',
+  sign_count INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  last_used INTEGER
+) WITHOUT ROWID;
+-- One-time WebAuthn challenges, valid for 5 minutes.
+CREATE TABLE IF NOT EXISTS webauthn_challenges (challenge TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at INTEGER NOT NULL) WITHOUT ROWID;

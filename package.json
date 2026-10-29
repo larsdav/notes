@@ -8,7 +8,7 @@
     "icons": "python3 scripts/make-icons.py",
     "build": "node scripts/build.mjs",
     "dev": "node scripts/build.mjs && wrangler dev",
-    "test": "node --test test/logic.test.mjs",
+    "test": "node --test test/logic.test.mjs test/webauthn.test.mjs",
     "test:api": "node test/api.mjs",
     "test:ui": "node test/ui.mjs"
   },

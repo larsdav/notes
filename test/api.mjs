@@ -4,6 +4,8 @@
 //   (age the "idle" session in /tmp/wn-expiry.json by 31 minutes in D1) BASE=<url> node test/api.mjs expiry
 //   BASE=<url> node test/api.mjs ratelimit (locks sign-in from this IP for 15 minutes; clear login_attempts after)
 //   (insert 20 recent failed attempts) BASE=<url> node test/api.mjs global
+//   BASE=<local url> node test/api.mjs features  (tags, repeating sessions, restore, summary versions, passkeys; LOCAL ONLY:
+//   restore writes rows with fixed ids 900001+, and repeat settings are changed)
 import { createHash } from 'node:crypto';
 import { writeFileSync, readFileSync } from 'node:fs';
 const BASE = process.env.BASE.replace(/\/$/, '');
@@ -173,6 +175,110 @@ if (phase === 'main') {
   const e1 = await login(PW, false), e2 = await login(PW, true);
   writeFileSync('/tmp/wn-expiry.json', JSON.stringify({ idle: { cookie: e1.cookie, hash: sha(e1.token) }, kept: { cookie: e2.cookie, hash: sha(e2.token) } }), { mode: 0o600 });
   console.log('AGE_THESE', JSON.stringify({ idle: sha(e1.token), kept: sha(e2.token) }));
+}
+
+if (phase === 'features') {
+  const { cookie: c } = await login();
+  const st = async () => (await req('/api/state', { cookie: c })).data;
+  const today = (await st()).today;
+  const addDays = (d, k) => new Date(Date.parse(d + 'T12:00:00Z') + k * 864e5).toISOString().slice(0, 10);
+
+  // mood tags
+  const mt = await req('/api/moods', { method: 'POST', cookie: c, body: { score: 2, tags: ['work', 'bogus', 'sleep', 'work'] } });
+  ok(mt.status === 201 && JSON.stringify(mt.data.tags) === '["sleep","work"]', 'check-in keeps known tags only, once each', JSON.stringify(mt.data));
+  let s1 = await st();
+  ok(JSON.stringify(s1.moods.find((m) => m.id === mt.data.id).tags) === '["sleep","work"]' && s1.insights.tags.some((t) => t.tag === 'sleep'), 'tags come back in state and insights');
+  await req('/api/moods/' + mt.data.id, { method: 'PUT', cookie: c, body: { tags: ['money'] } });
+  ok(JSON.stringify((await st()).moods.find((m) => m.id === mt.data.id).tags) === '["money"]', 'tags can be changed');
+  await req('/api/moods/' + mt.data.id, { method: 'DELETE', cookie: c });
+
+  // repeating sessions
+  ok((await req('/api/settings', { method: 'PUT', cookie: c, body: { repeat_every: 5 } })).status === 400, 'repeat must be 0, 7 or 14');
+  const past = (await req('/api/sessions', { method: 'POST', cookie: c, body: { date: addDays(today, -3) } })).data.id;
+  await req('/api/settings', { method: 'PUT', cookie: c, body: { repeat_every: 7 } });
+  s1 = await st();
+  const auto = s1.sessions.find((x) => x.date === addDays(today, 4));
+  ok(auto && s1.week.nextSession && s1.week.nextSession.id === auto.id && s1.settings.repeat_every === 7, 'weekly repeat adds the next session (latest + 7 days)', JSON.stringify(s1.sessions.map((x) => x.date)));
+  ok((await st()).sessions.filter((x) => x.date === addDays(today, 4)).length === 1, 'loading again adds no duplicate');
+  await req('/api/sessions/' + auto.id, { method: 'DELETE', cookie: c });
+  ok(!(await st()).sessions.some((x) => x.date === addDays(today, 4)), 'a deleted repeat session (a skipped week) is not added back');
+  await req('/api/settings', { method: 'PUT', cookie: c, body: { repeat_every: 0 } });
+  await req('/api/sessions/' + past, { method: 'DELETE', cookie: c });
+
+  // restore from a backup (merge) + summary versions
+  const backup = {
+    app: 'Notes', settings: {},
+    notes: [{ id: 900001, text: 'TEST restored note', starred: 1, private: 0, covered_at: null, covered_session_id: null, created_at: Date.now(), updated_at: Date.now() }, { id: 900002, text: '', created_at: 1, updated_at: 1 }],
+    sessions: [{ id: 900001, date: today, discussed: 'TEST restored talk', discussed_private: 0, summary: 'TEST summary now', summary_tone: 'warm', summary_at: 1, created_at: 1, updated_at: 1 }],
+    items: [{ id: 900001, session_id: 900001, kind: 'homework', text: 'TEST restored homework', private: 0, done: 0, done_at: null, created_at: 1 }],
+    mood_checkins: [{ id: 900001, day: today, score: 3, note: 'TEST restored check-in', private: 0, session_id: null, phase: null, created_at: 1, tags: ['family'] }],
+    summary_versions: [{ id: 900001, session_id: 900001, text: 'TEST older summary', tone: 'short', created_at: 1 }],
+  };
+  const im = await req('/api/import', { method: 'POST', cookie: c, body: backup });
+  ok(im.status === 200 && im.data.added.notes === 1 && im.data.added.sessions === 1 && im.data.added.items === 1 && im.data.added.checkins === 1 && im.data.added.versions === 1 && im.data.added.tags === 1 && im.data.skippedBad === 1, 'restore adds each kind of row and skips the unreadable one', JSON.stringify(im.data));
+  const im2 = await req('/api/import', { method: 'POST', cookie: c, body: backup });
+  ok(im2.status === 200 && im2.data.alreadyHere === 5 && im2.data.added.notes === 0, 'restoring again changes nothing (already here)', JSON.stringify(im2.data));
+  await req('/api/notes/900001', { method: 'PUT', cookie: c, body: { text: 'TEST edited after backup' } });
+  await req('/api/import', { method: 'POST', cookie: c, body: backup });
+  ok((await st()).notes.find((n) => n.id === 900001).text === 'TEST edited after backup', 'restore never overwrites a newer row');
+  ok((await req('/api/import', { method: 'POST', cookie: c, body: { app: 'Other' } })).status === 400, 'a file that is not a Notes backup -> 400');
+  ok((await req('/api/import', { method: 'POST', body: backup })).status === 401, 'restore needs sign-in');
+  const v1 = await req('/api/sessions/900001/versions', { cookie: c });
+  ok(v1.status === 200 && v1.data.versions.length === 1 && v1.data.versions[0].text === 'TEST older summary', 'earlier summary versions listed');
+  const rs = await req(`/api/sessions/900001/versions/${v1.data.versions[0].id}/restore`, { method: 'POST', cookie: c });
+  ok(rs.status === 200 && rs.data.summary === 'TEST older summary' && rs.data.summary_tone === 'short', 'restore an earlier summary');
+  const v2 = (await req('/api/sessions/900001/versions', { cookie: c })).data.versions;
+  ok(v2.length === 2 && v2[0].text === 'TEST summary now', 'the summary it replaced is kept as a version', JSON.stringify(v2.map((v) => v.text)));
+  ok((await req('/api/sessions/900001/versions/1/restore', { method: 'POST', cookie: c })).status === 404, "another session's version id -> 404");
+  const ex = (await req('/api/export', { cookie: c })).data;
+  ok(ex.summary_versions.length === 2 && JSON.stringify(ex.mood_checkins.find((m) => m.id === 900001).tags) === '["family"]', 'export includes summary versions and tags');
+  await req('/api/sessions/900001', { method: 'DELETE', cookie: c });
+  ok(!(await req('/api/export', { cookie: c })).data.summary_versions.length, "deleting a session deletes its versions");
+  await req('/api/notes/900001', { method: 'DELETE', cookie: c });
+  await req('/api/moods/900001', { method: 'DELETE', cookie: c });
+
+  // passkeys, against a simulated authenticator
+  const { webcrypto: wc } = await import('node:crypto');
+  const b64u = (b) => Buffer.from(b).toString('base64url');
+  const host = new URL(BASE).hostname;
+  const authData = async (flags = 0x05, count = 0, rp = host) => { const a = Buffer.alloc(37); Buffer.from(await wc.subtle.digest('SHA-256', Buffer.from(rp))).copy(a); a[32] = flags; a.writeUInt32BE(count, 33); return a; };
+  const cdata = (type, challenge, origin = ORIGIN) => Buffer.from(JSON.stringify({ type, challenge, origin }));
+  const der = (raw) => { const int = (b) => { let i = 0; while (i < 31 && b[i] === 0) i++; b = b.subarray(i); return b[0] & 0x80 ? [2, b.length + 1, 0, ...b] : [2, b.length, ...b]; }; const body = [...int(raw.subarray(0, 32)), ...int(raw.subarray(32))]; return Buffer.from([0x30, body.length, ...body]); };
+  const kp = await wc.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign']);
+  const credId = b64u(wc.getRandomValues(new Uint8Array(16)));
+  const signIn = async (challenge, o = {}) => {
+    const a = await authData(o.flags, o.count), cd = cdata('webauthn.get', challenge, o.origin);
+    const raw = Buffer.from(await wc.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, kp.privateKey, Buffer.concat([a, Buffer.from(await wc.subtle.digest('SHA-256', cd))])));
+    return { id: credId, clientDataJSON: b64u(cd), authenticatorData: b64u(a), signature: b64u(der(raw)) };
+  };
+  ok((await req('/api/passkey/available')).data.available === false, 'no passkey yet');
+  ok((await req('/api/passkey/register-options', { method: 'POST', body: { password: PW } })).status === 401, 'adding a passkey needs sign-in');
+  const wrong = await req('/api/passkey/register-options', { method: 'POST', cookie: c, body: { password: 'TEST-wrong' } });
+  ok(wrong.status === 403 && /didn't work/.test(wrong.data.error), 'adding a passkey with the wrong password -> 403 (not "signed out")', wrong.status);
+  const ro = await req('/api/passkey/register-options', { method: 'POST', cookie: c, body: { password: PW } });
+  ok(ro.status === 200 && ro.data.rpId === host && ro.data.challenge.length === 43, 'register options with the password');
+  const reg = { id: credId, clientDataJSON: b64u(cdata('webauthn.create', ro.data.challenge)), authenticatorData: b64u(await authData()), publicKey: b64u(await wc.subtle.exportKey('spki', kp.publicKey)), alg: -7, name: 'TEST device' };
+  const rr = await req('/api/passkey/register', { method: 'POST', cookie: c, body: reg });
+  ok(rr.status === 201 && rr.data.id === credId, 'passkey added', rr.text);
+  ok((await req('/api/passkey/register', { method: 'POST', cookie: c, body: reg })).status === 400, 'a registration challenge works once');
+  ok((await req('/api/passkey/available')).data.available === true && (await st()).passkeys.some((p) => p.id === credId && p.name === 'TEST device'), 'passkey listed in state');
+  const lo = await req('/api/passkey/login-options', { method: 'POST' });
+  ok(lo.status === 200 && lo.data.allow.includes(credId), 'sign-in options list the passkey');
+  const assertion = await signIn(lo.data.challenge);
+  const pl = await req('/api/passkey/login', { method: 'POST', body: { ...assertion, keep: true } });
+  const pc = ((pl.headers.get('set-cookie') || '').match(/__Host-wn=([^;]+)/) || [])[1];
+  ok(pl.status === 200 && pl.data.keep === true && pc && (await req('/api/me', { cookie: '__Host-wn=' + pc })).status === 200, 'passkey sign-in gives a working session');
+  ok((await req('/api/passkey/login', { method: 'POST', body: assertion })).status === 400, 'replaying a passkey sign-in fails');
+  const lo2 = (await req('/api/passkey/login-options', { method: 'POST' })).data;
+  ok((await req('/api/passkey/login', { method: 'POST', body: await signIn(lo2.challenge, { origin: 'https://evil.example' }) })).status === 400, 'a sign-in made for another site fails');
+  const lo3 = (await req('/api/passkey/login-options', { method: 'POST' })).data;
+  ok((await req('/api/passkey/login', { method: 'POST', body: { ...(await signIn(lo3.challenge)), authenticatorData: b64u(await authData(0x05, 7)) } })).status === 400, 'a tampered sign-in fails');
+  const lo4 = (await req('/api/passkey/login-options', { method: 'POST' })).data;
+  ok((await req('/api/passkey/login', { method: 'POST', body: await signIn(lo4.challenge, { flags: 0x01 }) })).status === 400, 'a sign-in without fingerprint/screen lock fails');
+  ok((await req('/api/passkey/login-options', { method: 'POST', headers: { 'content-type': 'application/json' } })).status === 403, 'passkey endpoints need the CSRF header');
+  ok((await req('/api/passkeys/' + credId, { method: 'DELETE', cookie: c })).status === 200 && (await req('/api/passkey/available')).data.available === false, 'remove a passkey');
+  await req('/api/logout', { method: 'POST', cookie: '__Host-wn=' + pc });
+  await req('/api/logout', { method: 'POST', cookie: c });
 }
 
 if (phase === 'draft') {

@@ -10,7 +10,8 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 ## What it does
 
 - **Home:** open homework, starred "bring to session" topics, a **Next session prep** button and a big **Add a note** button.
-  - **Check-in:** tap a mood from 1 (rough) to 5 (great), add an optional one-line note, and optionally keep it private.
+  - **Check-in:** tap a mood from 1 (rough) to 5 (great), optionally tag it (sleep, work, family, relationship,
+    health, money, friends, exercise), add an optional one-line note, and optionally keep it private.
     You can check in as many times a day as you like.
   - **Streak:** the number of consecutive days (America/Chicago) with a check-in or a note. It stays alive until the
     end of today if you logged something yesterday.
@@ -39,40 +40,66 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   - **Summary for Shelbi**
 - **Insights:** plain counting and inline SVG charts, worked out from your own data (no AI, nothing sent):
   current and longest streak, 7-day average mood, mood over time (30 days, 90 days or all), mood before vs after
-  each session with the average change, the words that come up most in your notes (counted once per note, common
-  words left out), and recent check-ins (with delete).
+  each session with the average change, mood by tag (compared with your usual once a tag has 3 check-ins), the
+  words that come up most in your notes (counted once per note, common words left out), and recent check-ins.
+- **Search** (magnifier in the header): finds notes, "what we discussed", summaries, takeaways, homework and
+  check-in notes. Every word must match. It searches what the app has already loaded, so nothing new is sent.
+  Tapping a result opens its session, or the note in This week.
+- **Undo:** deleting a note, takeaway, homework or check-in shows **Undo** for 6 seconds instead of an "are you
+  sure?" box. Locking or leaving the app sends the delete right away.
+- **Signed out mid-typing:** if the session runs out while you type, the text stays in memory (never on the
+  device) and is saved as soon as you sign back in, on the same screen.
 - **Prep sheet:** starred and open topics, open homework, and your mood since the last session (average, low,
   high and any check-in notes). It's printable, and it leaves out private items, including private check-ins.
 - **Summary for Shelbi:**
   - Shows a note on what gets sent and a link to [Cloudflare's data-usage policy](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
   - Has a per-item include list, with private items locked out, and a tone choice (warm, short or detailed).
-  - **Draft summary** puts a draft in an editable box, with **Copy** and **Save**.
+  - **Draft summary** puts a draft in an editable box, with **Copy**, **Share** (the phone's share sheet, where
+    available) and **Save**.
+  - **Earlier versions:** when a draft (or "Use this") replaces the summary, the old one is kept, the last 10 per session.
   - The app never sends anything to anyone.
-- **Settings:** therapist name (optional, never sent to the AI), light/dark/auto theme, keep me signed in,
-  **Lock now**, **Sign out everywhere**, and **Download my data** (JSON, including `mood_checkins`).
+- **Settings:**
+  - therapist name (optional, never sent to the AI)
+  - **Sessions repeat** (off, weekly, every 2 weeks): when there is no upcoming session, the next one is added,
+    counting from the latest session's date. Deleting an added session skips that week; it isn't added back.
+  - **Fingerprint unlock** (passkeys): set up per device after re-entering the password; list and remove devices
+  - light/dark/auto theme, keep me signed in, **Lock now**, **Sign out everywhere**
+  - **Download my data** (JSON, including check-ins with tags and summary versions) and **Restore from a backup**.
+    Restore only adds rows that are missing (same ids); it never changes or removes anything, and rows that don't
+    pass the same checks as the app are skipped and counted.
 
 ## How it's built
 
 - One Cloudflare Worker (`src/worker.js`) serves the static files from `public/`. `scripts/build.mjs` inlines
   them into the bundle, and esbuild produces `dist/worker.js`. The Worker also serves the JSON API.
-- D1 database `weekly-notes` (`schema.sql`): notes, therapy_sessions, items, mood_checkins, settings, ai_usage,
-  auth_sessions, login_attempts.
+- D1 database `weekly-notes` (`schema.sql`): notes, therapy_sessions, items, mood_checkins, mood_tags,
+  summary_versions, settings, ai_usage, auth_sessions, login_attempts, passkeys, webauthn_challenges.
 - Workers AI binding `AI`, model `@cf/openai/gpt-oss-120b`. A draft costs about 20 to 28 neurons; the free
   allowance is 10,000 per day, which resets at midnight UTC (7 PM Central in summer, 6 PM in winter). The app allows 20 drafts per day.
 - Pure logic lives in `src/logic.js`: carry-over, the prep sheet, the AI prompt builder, session expiry, and the
-  streak and insight counting (`streakInfo`, `moodByDay`, `beforeAfter`, `topWords`, `insights`, `moodSince`).
-  Unit tests are in `test/logic.test.mjs`.
+  streak and insight counting (`streakInfo`, `moodByDay`, `beforeAfter`, `topWords`, `tagInsights`, `insights`,
+  `moodSince`), repeating sessions (`nextRepeatDate`) and backup checking (`cleanBackup`). `src/webauthn.js` checks
+  passkeys with WebCrypto and no libraries. Unit tests are in `test/logic.test.mjs` and `test/webauthn.test.mjs`.
 - No frameworks, no third-party requests, no analytics. The service worker caches static files only, never `/api/`.
 
 ## Security
 
-- **One password.** The Worker secret `PASSWORD_HASH` holds a salted SHA-256 hash
-  (`v1:<salt>:<hash>`). The hash is computed locally from the `NOTES_PASSWORD_DAVID` env var, and the
-  plain-text password is never sent or stored. The check runs in constant time (`crypto.subtle.timingSafeEqual`).
+- **One password.** The Worker secret `PASSWORD_HASH` holds a salted PBKDF2-SHA256 hash
+  (`v2:<iterations>:<salt>:<hash>`, 30,000 rounds to stay inside the Workers Free CPU limit). The hash is computed
+  locally from the `NOTES_PASSWORD_DAVID` env var, and the plain-text password is never sent or stored. The older
+  single-SHA-256 `v1:<salt>:<hash>` is still accepted until the secret is rotated (see Deploy). The comparison runs
+  in constant time (`crypto.subtle.timingSafeEqual`).
+- **Fingerprint unlock (passkeys).** WebAuthn with user verification required (fingerprint, face or screen lock).
+  Adding a device needs a signed-in session and the password again. Only the public key is stored. Every sign-in
+  uses a one-time challenge (5 minutes) and a signature check against this site's origin; a signature counter
+  that goes backwards is refused. "Sign out everywhere" and a password change don't remove passkeys; remove a
+  lost device in Settings.
 - **Login limits (D1):**
   - 5 failures per IP (IPv6 grouped by /64) per 15 minutes
   - 10 failures from anywhere per 15 minutes
   - 20 failures per minute globally
+  - Each attempt is recorded and counted in one D1 transaction before the password is checked, so parallel
+    requests can't get extra guesses.
   - A successful sign-in clears the counters.
 - **Sessions:** a random 32-byte token in a `__Host-wn` cookie (HttpOnly, Secure, SameSite=Strict). D1 stores
   only its SHA-256. Sessions sign out after 30 minutes of inactivity, or with "keep me signed in" after 14 days
@@ -96,7 +123,8 @@ npm test                          # unit tests
 node scripts/mk-deploy.mjs devvars && npx wrangler d1 execute weekly-notes --local --file schema.sql
 npx wrangler dev --port 8787      # local (no AI binding locally; drafting shows as unavailable)
 BASE=http://localhost:8787 node test/api.mjs main
-BASE=http://localhost:8787 SHOTS=/tmp/shots node test/ui.mjs
+BASE=http://localhost:8787 node test/api.mjs features   # local only
+BASE=http://localhost:8787 SHOTS=/tmp/shots CHROME=/path/to/chrome node test/ui.mjs
 ```
 
 Live-only phases of `test/api.mjs`:
@@ -117,6 +145,23 @@ BASE=https://<worker-url> node test/smoke.mjs   # phone + desktop, needs NOTES_P
 
 All test data starts with "TEST". On an empty database only, delete everything with SQL afterwards (notes, therapy_sessions, items,
 mood_checkins, login_attempts, auth_sessions, settings, ai_usage).
+
+## Deploy with wrangler
+
+`wrangler.toml` is for local dev and has no AI binding, so don't `wrangler deploy` with it. Use a config that
+matches the metadata in `scripts/mk-deploy.mjs` (D1 `DB`, AI `AI`, observability off) and upload the built bundle:
+
+```sh
+npm run build
+npx wrangler d1 execute weekly-notes --remote --file schema.sql   # additive, safe on live data
+npx wrangler deploy --config <deploy.toml> --no-bundle            # keeps the PASSWORD_HASH secret
+```
+
+To move the password to the v2 (PBKDF2) hash, or change it:
+
+```sh
+NOTES_PASSWORD_DAVID='...' node scripts/mk-deploy.mjs hash | npx wrangler secret put PASSWORD_HASH --name weekly-notes
+```
 
 ## Deploy (no wrangler login; through the Cloudflare API)
 

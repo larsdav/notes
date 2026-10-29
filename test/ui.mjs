@@ -11,12 +11,12 @@ const PW = process.env.NOTES_PASSWORD_DAVID;
 let pass = 0, fail = 0; const out = [];
 const ok = (c, n, x = '') => { c ? pass++ : fail++; out.push(`${c ? 'PASS' : 'FAIL'} ${n}${!c && x ? ' — ' + x : ''}`); };
 const t0 = new Date();
-const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--no-sandbox'] });
+const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 
 async function open(width, height) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 500 ? 2 : 1, timezoneId: 'America/Chicago', permissions: ['clipboard-read', 'clipboard-write'] });
   const p = await ctx.newPage();
-  const errors = []; p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/status of 40[01]/.test(m.text())) errors.push(m.text()); });
+  const errors = []; p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/status of 40[013]/.test(m.text())) errors.push(m.text()); });
   const external = []; p.on('request', (r) => { if (!r.url().startsWith(ORIGIN)) external.push(r.url()); });
   p.on('dialog', (d) => d.accept());
   await p.goto(BASE + '/');
@@ -303,6 +303,154 @@ let draftText = '';
   await p.click('#lock2');
   await p.waitForSelector('#login:not([hidden])');
   ok(true, 'desktop: Lock now from settings');
+  await ctx.close();
+}
+// ================= newer features (phone) =================
+{
+  const { ctx, p, errors, external } = await open(390, 844);
+  await signIn(p);
+  const state = () => p.evaluate(async () => (await fetch('/api/state')).json());
+  const hideToast = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+
+  // "Keep added topics private" stays ticked between adds
+  await tab(p, 'sessions');
+  await p.click('#newSess');
+  await p.waitForSelector('#beforeCard');
+  await p.check('#beforePrivate');
+  await p.fill('#pr-before-weigh', 'TEST private topic one');
+  await p.fill('#pr-before-want', 'TEST private topic two');
+  await p.locator('#beforeCard .prompt', { has: p.locator('#pr-before-weigh') }).locator('[data-kind=topic]').click();
+  await p.waitForFunction(() => document.querySelector('#pr-before-weigh').value === '');
+  ok(await p.isChecked('#beforePrivate'), 'features: "Keep added topics private" stays ticked after adding one');
+  await p.locator('#beforeCard .prompt', { has: p.locator('#pr-before-want') }).locator('[data-kind=topic]').click();
+  await p.waitForFunction(() => document.querySelector('#pr-before-want').value === '');
+  const priv = (await state()).notes.filter((n) => /TEST private topic/.test(n.text));
+  ok(priv.length === 2 && priv.every((n) => n.private), 'features: both answers were added as private', JSON.stringify(priv.map((n) => n.private)));
+
+  // erasing the composer drops the note it had autosaved
+  await tab(p, 'week');
+  await p.fill('#compose', 'TEST will be erased');
+  await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });
+  await p.fill('#compose', '');
+  await p.click('#composeAdd');
+  await p.waitForFunction(() => /Write something first/.test(document.querySelector('#toast').textContent));
+  ok(!(await state()).notes.some((n) => n.text === 'TEST will be erased'), 'features: clearing the composer deletes its autosaved note');
+
+  // delete with undo
+  const card = () => p.locator('[data-note]', { hasText: 'TEST private topic one' });
+  await card().locator('[data-act=delete]').click();
+  await p.waitForFunction(() => ![...document.querySelectorAll('[data-note] .txt')].some((e) => e.textContent === 'TEST private topic one'));
+  ok(/Note deleted/.test(await p.textContent('#toast')) && await p.isVisible('.toast-btn'), 'features: delete shows Undo');
+  await p.click('.toast-btn');
+  await card().waitFor();
+  await p.waitForTimeout(6500);
+  ok(await card().count() === 1 && (await state()).notes.some((n) => n.text === 'TEST private topic one'), 'features: Undo brings the note back and it is never deleted');
+  await card().locator('[data-act=delete]').click();
+  await p.waitForTimeout(6800);
+  ok(!(await state()).notes.some((n) => n.text === 'TEST private topic one'), 'features: without Undo the note is deleted after a few seconds');
+
+  // mood tags
+  await tab(p, 'home');
+  await p.click('#checkinCard [data-mood="3"]');
+  await p.check('[data-tag=sleep]');
+  await p.click('#moodSave');
+  await p.waitForFunction(() => /Checked in/.test(document.querySelector('#toast').textContent));
+  ok(JSON.stringify((await state()).moods.at(-1).tags) === '["sleep"]', 'features: check-in saved with a tag');
+  ok(!(await p.isChecked('[data-tag=sleep]')), 'features: tag boxes clear after saving');
+  await tab(p, 'insights');
+  ok(/Sleep/.test(await p.textContent('#tagList')), 'features: Insights shows mood by tag');
+
+  // restore from a backup file, then use an earlier summary version
+  const today = (await state()).today;
+  const backup = { app: 'Notes', settings: {}, notes: [], items: [], mood_checkins: [],
+    sessions: [{ id: 900001, date: today, discussed: 'TEST restored walrus talk', discussed_private: 0, summary: 'TEST summary now', summary_tone: 'warm', summary_at: 1, created_at: 1, updated_at: 1 }],
+    summary_versions: [{ id: 900001, session_id: 900001, text: 'TEST older summary', tone: 'short', created_at: Date.now() - 864e5 }] };
+  await tab(p, 'settings');
+  await p.setInputFiles('#restoreFile', { name: 'notes-backup-TEST.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(backup)) });
+  await p.waitForFunction(() => /Added back 1 session, 1 summary version/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+  ok(true, 'features: restore from a backup file');
+
+  // search finds it and opens the session
+  await p.click('#searchBtn');
+  await p.fill('#q', 'walrus restored');
+  await p.waitForSelector('.result');
+  ok(/1 result/.test(await p.textContent('#resultCount')) && (await p.innerHTML('.result')).includes('<mark>'), 'features: search matches all words and highlights them');
+  await p.screenshot({ path: `${SHOTS}/search-390.png` });
+  await p.click('.result');
+  await p.waitForSelector('#tab-sessions:not([hidden]) #summaryText');
+  ok((await p.inputValue('#discussed')) === 'TEST restored walrus talk' && await p.isHidden('#search'), 'features: a search result opens its session');
+  await p.click('#versions > summary');
+  await p.waitForSelector('#versionList [data-ver]');
+  await p.click('#versionList [data-act=restore]');
+  await p.waitForFunction(() => document.querySelector('#summaryText').value === 'TEST older summary');
+  await p.waitForFunction(() => document.querySelectorAll('#versionList [data-ver]').length === 2);
+  ok(/TEST summary now/.test(await p.textContent('#versionList')), 'features: "Use this" restores a version and keeps the replaced one');
+
+  // signed out mid-typing: the text is saved after signing back in
+  await p.fill('#discussed', 'TEST restored walrus talk, and more');
+  await p.waitForFunction(() => document.querySelector('#discStatus').textContent === 'Saved', null, { timeout: 8000 });
+  await p.evaluate(() => fetch('/api/logout', { method: 'POST', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: '{}' }));
+  await p.fill('#discussed', 'TEST typed after the session ended');
+  await p.waitForSelector('#login:not([hidden])', { timeout: 8000 });
+  ok(/what you were typing will be saved/.test(await p.textContent('#loginErr')), 'features: signed out mid-typing says the text will be saved');
+  await p.fill('#password', PW); await p.click('#loginBtn');
+  await p.waitForSelector('#app:not([hidden]) #discussed');
+  ok((await p.inputValue('#discussed')) === 'TEST typed after the session ended' && (await state()).sessions.find((s) => s.id === 900001).discussed === 'TEST typed after the session ended', 'features: after signing back in, the text is saved and the session is still open');
+
+  // repeating sessions: with only today's written session left, weekly adds one a week out
+  await p.evaluate(async () => { const st = await (await fetch('/api/state')).json(); for (const s of st.sessions) if (s.id !== 900001) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: '{}' }); });
+  await tab(p, 'settings');
+  await p.check('input[name=repeat][value="7"]', { force: true });
+  await p.waitForFunction(() => /Sessions repeat/.test(document.querySelector('#toast').textContent));
+  const st7 = await state();
+  const weekOut = new Date(Date.parse(today + 'T12:00:00Z') + 7 * 864e5).toISOString().slice(0, 10);
+  ok(st7.settings.repeat_every === 7 && st7.week.nextSession && st7.week.nextSession.date === weekOut, 'features: weekly repeat adds the next session a week out', st7.week.nextSession && st7.week.nextSession.date);
+  await tab(p, 'home');
+  ok(!/No upcoming/.test(await p.textContent('#nextLine')), 'features: Home shows the added session');
+  await tab(p, 'settings');
+  await p.check('input[name=repeat][value="0"]', { force: true });
+  await p.waitForFunction(() => /no longer repeat/.test(document.querySelector('#toast').textContent));
+
+  // fingerprint unlock with a virtual authenticator
+  const cdp = await ctx.newCDPSession(p);
+  await cdp.send('WebAuthn.enable');
+  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await hideToast();
+  await p.click('#pkStart');
+  await p.fill('#pkPw', 'TEST-wrong-password');
+  await p.click('#pkGo');
+  await p.waitForFunction(() => /didn't work/.test(document.querySelector('#pkErr').textContent));
+  ok(await p.isVisible('#app'), 'features: wrong password when adding fingerprint shows an error, stays signed in');
+  await p.fill('#pkPw', PW);
+  await p.click('#pkGo');
+  await p.waitForSelector('#pkList [data-pk]', { timeout: 10000 });
+  ok(/Linux computer|This device/.test(await p.textContent('#pkList')), 'features: fingerprint set up and listed');
+  await p.screenshot({ path: `${SHOTS}/settings-passkey-390.png`, fullPage: true });
+  await p.click('#lock2');
+  await p.waitForSelector('#login:not([hidden])');
+  await p.waitForSelector('#pkBox:not([hidden])');
+  await p.screenshot({ path: `${SHOTS}/login-passkey-390.png` });
+  await p.click('#pkLogin');
+  await p.waitForSelector('#app:not([hidden])', { timeout: 10000 });
+  ok(true, 'features: unlock with fingerprint');
+  await tab(p, 'settings');
+  await p.click('#pkList [data-act=pkdel]');
+  await p.waitForFunction(() => !document.querySelector('#pkList'));
+  ok(!(await state()).passkeys.length, 'features: remove fingerprint sign-in');
+
+  ok(external.length === 0, 'features: no third-party requests', external.join(' '));
+  ok(errors.length === 0, 'features: no console errors', errors.join(' | '));
+  const left = await p.evaluate(async () => {
+    const H = { 'x-notes': '1', 'content-type': 'application/json' };
+    const st = await (await fetch('/api/state')).json();
+    for (const s of st.sessions) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
+    for (const n of st.notes) await fetch('/api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{}' });
+    for (const m of st.moods) await fetch('/api/moods/' + m.id, { method: 'DELETE', headers: H, body: '{}' });
+    const a = await (await fetch('/api/state')).json();
+    return a.notes.length + a.sessions.length + a.items.length + a.moods.length;
+  });
+  ok(left === 0, 'features: TEST data deleted', left);
+  await p.click('#lockBtn');
   await ctx.close();
 }
 await browser.close();

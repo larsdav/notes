@@ -1,6 +1,6 @@
 'use strict';
 // Notes client. All data comes from /api (same origin, cookie session). Nothing is stored on the device
-// except the light/dark theme choice.
+// except the light/dark theme choice. (A passkey lives in the phone's own password manager, not in this app.)
 const TZ = 'America/Chicago';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -19,6 +19,9 @@ const drafts = new Map();     // unsent text in check-in / prompt boxes, kept ac
 let homeMood = null;          // score picked on Home but not saved yet
 let insightRange = 30;        // days shown in the mood chart (0 = all)
 const MOOD = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
+const MOOD_TAGS = ['sleep', 'work', 'family', 'relationship', 'health', 'money', 'friends', 'exercise']; // same list as src/logic.js
+const cap = (s) => s[0].toUpperCase() + s.slice(1);
+const UNSAVED = 'You were signed out. Sign in again and what you were typing will be saved.';
 const PROMPTS = {
   before: [['weigh', "What's weighing on me this week?"], ['want', 'What do I want from this session?'], ['avoid', "Anything I've been putting off bringing up?"]],
   after: [['stuck', 'What stuck with me?'], ['try', 'What will I try before next time?'], ['remember', 'Anything else I want to remember?']],
@@ -31,7 +34,7 @@ async function api(path, { method = 'GET', body } = {}) {
   let res;
   try { res = await fetch(path, opt); } catch { throw new Error("Couldn't reach the server. Check your connection."); }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/api/login') { showLogin(S ? 'You were signed out. Please sign in again.' : ''); throw new Error('signed out'); }
+  if (res.status === 401 && path !== '/api/login') { showLogin(S ? 'You were signed out. Please sign in again.' : '', true); throw new Error('signed out'); }
   if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status, data });
   return data;
 }
@@ -64,7 +67,11 @@ function autosaver(fn, statusEl, delay = 900) {
     const v = pending; pending = null; savers.delete(api_);
     if (v === null) return chain;
     status('Saving…');
-    chain = chain.then(() => fn(v)).then(() => { if (pending === null) status('Saved'); }).catch((e) => { status('Not saved'); if (e.message !== 'signed out') toast(e.message); });
+    chain = chain.then(() => fn(v)).then((r) => { if (pending === null) status(typeof r === 'string' ? r : 'Saved'); }).catch((e) => {
+      // signed out: keep the text queued; it is saved by the load() that follows signing back in
+      if (e.message === 'signed out') { if (pending === null) { pending = v; savers.add(api_); } $('#loginErr').textContent = UNSAVED; return; }
+      status('Not saved'); toast(e.message);
+    });
     const c = chain; inflight.add(c); c.finally(() => inflight.delete(c));
     return chain;
   };
@@ -75,21 +82,29 @@ function autosaver(fn, statusEl, delay = 900) {
 const flushAll = () => Promise.all([...[...savers].map((s) => s.flush()), ...inflight]);
 
 // ---------- login / lock ----------
-function wipe() {
-  S = null; openSessionId = null; editingNote = null; exclusions.clear(); drafts.clear(); homeMood = null;
+// keep: signed out by the server, or saves still waiting. Unsaved text, the composer and where you were stay in memory
+// (never on the device) and are saved after you sign back in. A lock with everything saved clears all of it.
+function wipe(keep) {
+  S = null;
   for (const id of ['home', 'sessions', 'insights', 'settings']) $('#tab-' + id).innerHTML = '';
-  $('#weekList').innerHTML = ''; $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
+  $('#weekList').innerHTML = '';
+  closePrep(); closeSearch();
+  for (const d of doomed.values()) clearTimeout(d.timer);
+  doomed.clear(); // not deleted on the server yet, so they come back
+  if (keep) return;
+  openSessionId = null; editingNote = null; exclusions.clear(); drafts.clear(); homeMood = null;
+  $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
   composeId = null;
-  $('#prep').innerHTML = ''; $('#prep').hidden = true; document.body.style.overflow = ''; // prep sheet may have been open
 }
-function showLogin(msg) {
-  savers.clear(); wipe();
+function showLogin(msg, keep) {
+  wipe(keep || savers.size > 0);
   $('#app').hidden = true;
   document.body.className = 'out';
   $('#login').hidden = false;
   $('#password').value = '';
-  $('#loginErr').textContent = msg || '';
+  $('#loginErr').textContent = savers.size ? UNSAVED : msg || '';
   clearTimeout(idleTimer);
+  showPasskeyButton();
 }
 $('#loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -105,6 +120,7 @@ $('#loginForm').addEventListener('submit', async (e) => {
 });
 async function lock(msg = 'Locked.') {
   await flushAll().catch(() => {});
+  await commitDeletes();
   try { await api('/api/logout', { method: 'POST' }); } catch {}
   showLogin(msg);
 }
@@ -115,17 +131,21 @@ function bumpIdle() {
 }
 for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, bumpIdle, { passive: true });
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') { flushAll().catch(() => {}); return; }
+  if (document.visibilityState === 'hidden') { flushAll().catch(() => {}); commitDeletes(); return; }
   const a = document.activeElement;
   if (S && !(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT'))) load().catch(() => {});
 });
 
 // ---------- load + render ----------
+let loadSeq = 0;
 async function load() {
   await flushAll();
+  const seq = ++loadSeq;
   const [st, me] = await Promise.all([api('/api/state'), api('/api/me')]);
+  if (seq !== loadSeq) return; // a newer load started meanwhile (two quick taps); let that one draw
   keepSignedIn = me.keep;
   S = st;
+  hideDoomed();
   document.body.className = 'in';
   $('#login').hidden = true; $('#app').hidden = false;
   render();
@@ -173,6 +193,7 @@ function renderHome() {
     <div class="card" id="checkinCard"><div class="row-sb"><h3>How are you today?</h3>${st.current ? `<span class="streak" id="streak">${st.current}-day streak</span>` : ''}</div>
       ${todays.length ? `<p class="mood-today muted small" id="moodToday">Today: ${todays.map((m) => `${m.score} · ${MOOD[m.score]}${m.phase ? ` (${m.phase} session)` : ''}`).join('; ')}</p>` : '<p class="mood-today muted small">Tap a number. A one-line note is optional.</p>'}
       ${moodButtons(homeMood, 'mood')}
+      <div class="tags" role="group" aria-label="Tags (optional)">${MOOD_TAGS.map((t) => `<label class="pill sm"><input type="checkbox" data-tag="${t}" data-draft="home:tag:${t}"> <span>${cap(t)}</span></label>`).join('')}</div>
       <div class="add-row"><input type="text" id="moodNote" data-draft="home:moodNote" maxlength="200" enterkeyhint="done" placeholder="One line about it (optional)" aria-label="Check-in note"><button class="btn primary" id="moodSave" ${homeMood ? '' : 'disabled'}>Save</button></div>
       <label class="check small"><input type="checkbox" id="moodPrivate" data-draft="home:moodPrivate"> Keep private (left off the prep sheet)</label>
     </div>
@@ -202,8 +223,9 @@ function renderHome() {
     if (!homeMood) { toast('Tap a number from 1 to 5 first.'); return; }
     $('#moodSave').disabled = true;
     try {
-      await api('/api/moods', { method: 'POST', body: { score: homeMood, note: $('#moodNote').value, private: $('#moodPrivate').checked } });
-      homeMood = null; drafts.delete('home:moodNote'); drafts.delete('home:moodPrivate');
+      const tags = $$('[data-tag]', home).filter((c) => c.checked).map((c) => c.dataset.tag);
+      await api('/api/moods', { method: 'POST', body: { score: homeMood, note: $('#moodNote').value, private: $('#moodPrivate').checked, tags } });
+      homeMood = null; drafts.delete('home:moodNote'); drafts.delete('home:moodPrivate'); for (const t of MOOD_TAGS) drafts.delete('home:tag:' + t);
       toast('Checked in.');
       await load();
     } catch (e) { if (e.message !== 'signed out') toast(e.message); const b = $('#moodSave'); if (b) b.disabled = false; }
@@ -266,22 +288,19 @@ function renderWeek() {
 }
 function bindNote(card) {
   const id = +card.dataset.note;
-  const n = () => S.notes.find((x) => x.id === id);
+  const n = () => S && S.notes.find((x) => x.id === id);
   const put = async (body, msg) => { try { await api('/api/notes/' + id, { method: 'PUT', body }); if (msg) toast(msg); await load(); } catch (e) { toast(e.message); } };
   card.querySelector('[data-act=cover]').addEventListener('click', () => put({ covered: !n().covered_at }, n().covered_at ? 'Moved back to open.' : 'Checked off.'));
   card.querySelector('[data-act=star]').addEventListener('click', () => put({ starred: !n().starred }));
   card.querySelector('[data-act=private]').addEventListener('click', () => put({ private: !n().private }, n().private ? 'No longer private.' : 'Private: left out of AI drafts and the prep sheet.'));
-  card.querySelector('[data-act=delete]').addEventListener('click', async () => {
-    if (!confirm('Delete this note? This cannot be undone.')) return;
-    try { await api('/api/notes/' + id, { method: 'DELETE' }); toast('Deleted.'); if (editingNote === id) editingNote = null; await load(); } catch (e) { toast(e.message); }
-  });
+  card.querySelector('[data-act=delete]').addEventListener('click', () => deleteWithUndo('note', id, '/api/notes/' + id, 'Note deleted.'));
   const ta = card.querySelector('textarea.edit');
   card.querySelector('[data-act=edit]').addEventListener('click', async () => {
     if (editingNote === id) { editingNote = null; await flushAll(); await load(); }
     else { await flushAll(); editingNote = id; renderWeek(); const t = $(`[data-note="${id}"] textarea`); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
   });
   if (ta) {
-    const saver = autosaver(async (text) => { if (!text.trim()) return; await api('/api/notes/' + id, { method: 'PUT', body: { text } }); const x = n(); if (x) x.text = text.trim(); }, () => card.querySelector('[data-status]'));
+    const saver = autosaver(async (text) => { if (!text.trim()) return 'Empty, not saved'; await api('/api/notes/' + id, { method: 'PUT', body: { text } }); const x = n(); if (x) x.text = text.trim(); }, () => card.querySelector('[data-status]'));
     ta.addEventListener('input', () => saver.push(ta.value));
   }
 }
@@ -419,7 +438,8 @@ function renderSession(el, s) {
       <p class="err" id="draftErr" role="alert"></p>
       <div class="row-sb"><label class="h3 m0" for="summaryText">Your summary</label><span class="saved muted small" id="sumStatus">${s.summary_at ? 'Saved ' + esc(fmtStamp(s.summary_at)) : ''}</span></div>
       <textarea id="summaryText" maxlength="10000" placeholder="Your draft appears here. Edit it however you like.">${esc(s.summary)}</textarea>
-      <div class="row mt"><button class="btn" id="copySum">Copy</button><button class="btn" id="saveSum">Save</button></div>
+      <div class="row mt"><button class="btn" id="copySum">Copy</button>${navigator.share ? '<button class="btn" id="shareSum">Share</button>' : ''}<button class="btn" id="saveSum">Save</button></div>
+      <details class="versions" id="versions"><summary>Earlier versions</summary><div id="versionList" class="mt"></div></details>
     </div>
 
     <div class="row end"><button class="btn danger ghost" id="delSess">Delete session</button></div>
@@ -432,7 +452,7 @@ function renderSession(el, s) {
   $$('[data-topic]', el).forEach((cb) => cb.addEventListener('change', async () => {
     try { await api('/api/notes/' + cb.dataset.topic, { method: 'PUT', body: cb.checked ? { covered: true, session_id: sid } : { covered: false } }); await load(); } catch (e) { cb.checked = !cb.checked; toast(e.message); }
   }));
-  const disc = autosaver(async (v) => { await putS({ discussed: v }); sessionById(sid).discussed = v; }, $('#discStatus'));
+  const disc = autosaver(async (v) => { await putS({ discussed: v }); const x = S && sessionById(sid); if (x) x.discussed = v; }, $('#discStatus'));
   $('#discussed').addEventListener('input', (e) => disc.push(e.target.value));
   $('#discussed').addEventListener('blur', async () => { await disc.flush(); });
   $('#discPrivate').addEventListener('change', async (e) => { await disc.flush(); try { await putS({ discussed_private: e.target.checked }); await load(); } catch (err) { toast(err.message); } });
@@ -464,11 +484,11 @@ function renderSession(el, s) {
   $$('[data-item]', el).forEach((li) => {
     const id = +li.dataset.item, it = S.items.find((x) => x.id === id);
     li.querySelector('[data-act=private]').addEventListener('click', async () => { try { await api('/api/items/' + id, { method: 'PUT', body: { private: !it.private } }); await load(); } catch (e) { toast(e.message); } });
-    li.querySelector('[data-act=del]').addEventListener('click', async () => { if (!confirm('Delete this item?')) return; try { await api('/api/items/' + id, { method: 'DELETE' }); await load(); } catch (e) { toast(e.message); } });
+    li.querySelector('[data-act=del]').addEventListener('click', () => deleteWithUndo('item', id, '/api/items/' + id, 'Deleted.'));
   });
   $$('[data-inc]', el).forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) ex.delete(cb.dataset.inc); else ex.add(cb.dataset.inc); }));
   $$('input[name=tone]', el).forEach((r) => r.addEventListener('change', () => tones.set(sid, r.value)));
-  const sum = autosaver(async (v) => { await putS({ summary: v, summary_tone: tones.get(sid) || tone }); const x = sessionById(sid); x.summary = v; x.summary_at = Date.now(); }, $('#sumStatus'), 1200);
+  const sum = autosaver(async (v) => { await putS({ summary: v, summary_tone: tones.get(sid) || tone }); const x = S && sessionById(sid); if (x) { x.summary = v; x.summary_at = Date.now(); } }, $('#sumStatus'), 1200);
   $('#summaryText').addEventListener('input', (e) => sum.push(e.target.value));
   $('#saveSum').addEventListener('click', async () => { sum.push($('#summaryText').value); await sum.flush(); toast('Summary saved.'); });
   $('#copySum').addEventListener('click', async () => {
@@ -477,6 +497,31 @@ function renderSession(el, s) {
     try { await navigator.clipboard.writeText(ta.value); } catch { ta.select(); document.execCommand('copy'); }
     toast('Copied. Paste it wherever you like.');
   });
+  if ($('#shareSum')) $('#shareSum').addEventListener('click', async () => {
+    const v = $('#summaryText').value;
+    if (!v.trim()) { toast('Nothing to share yet.'); return; }
+    try { await navigator.share({ text: v }); } catch (e) { if (e.name !== 'AbortError') toast("Couldn't open sharing. Use Copy instead."); }
+  });
+  const showVersions = async () => {
+    const box = $('#versionList'); if (!box) return;
+    await sum.flush();
+    let versions;
+    try { ({ versions } = await api(`/api/sessions/${sid}/versions`)); } catch (e) { if (e.message !== 'signed out') box.textContent = e.message; return; }
+    box.innerHTML = versions.length
+      ? `<ul class="list">${versions.map((v) => `<li data-ver="${v.id}"><div class="body"><div class="meta">${esc(fmtStamp(v.created_at))}${v.tone ? ' · ' + esc(v.tone) : ''}</div><div class="txt ver-txt">${esc(v.text)}</div></div><button class="btn sm" data-act="restore">Use this</button></li>`).join('')}</ul>`
+      : '<p class="empty">None yet. When a new draft replaces your summary, the one it replaced is kept here (the last 10).</p>';
+    $$('[data-act=restore]', box).forEach((b) => b.addEventListener('click', async () => {
+      await sum.flush();
+      try {
+        const r = await api(`/api/sessions/${sid}/versions/${b.closest('[data-ver]').dataset.ver}/restore`, { method: 'POST' });
+        $('#summaryText').value = r.summary; $('#sumStatus').textContent = 'Saved';
+        const x = sessionById(sid); if (x) Object.assign(x, { summary: r.summary, summary_tone: r.summary_tone, summary_at: r.summary_at });
+        toast('Restored. The summary it replaced is kept here too.');
+        showVersions();
+      } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+    }));
+  };
+  $('#versions').addEventListener('toggle', () => { if ($('#versions').open) showVersions(); });
   $('#draftBtn').addEventListener('click', async () => {
     await flushAll();
     const cur = $('#summaryText').value.trim();
@@ -490,7 +535,8 @@ function renderSession(el, s) {
       S.ai.draftsToday = r.draftsToday;
       $('#draftStatus').textContent = `${r.draftsToday} of ${r.limit} drafts used today`;
       sum.push(r.draft); await sum.flush();
-      toast('Draft ready. Read it over and edit before sharing.');
+      if ($('#versions').open) showVersions();
+      toast('Draft ready. Read it over and edit before sharing. The old summary is in Earlier versions.');
       $('#summaryText').focus();
     } catch (e) { if (e.message !== 'signed out') $('#draftErr').textContent = e.message; }
     finally { b.disabled = false; b.textContent = 'Draft summary'; }
@@ -522,8 +568,8 @@ async function openPrep() {
   $('#prepClose').addEventListener('click', closePrep);
   $('#prepPrint').addEventListener('click', () => print());
 }
-function closePrep() { $('#prep').hidden = true; $('#prep').innerHTML = ''; document.body.style.overflow = ''; }
-addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#prep').hidden) closePrep(); });
+function closePrep() { $('#prep').hidden = true; $('#prep').innerHTML = ''; if ($('#search').hidden) document.body.style.overflow = ''; }
+addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('#search').hidden) closeSearch(); else if (!$('#prep').hidden) closePrep(); });
 
 // ---------- insights (plain counting and SVG charts, no AI) ----------
 function moodChart(points, from, to) {
@@ -586,20 +632,24 @@ function renderInsights() {
         <p class="muted small" id="baSummary">${ba.pairs ? `Across ${ba.pairs} session${ba.pairs === 1 ? '' : 's'} with both, mood changed by ${ba.avgChange > 0 ? '+' : ''}${ba.avgChange} on average.` : 'Log both a before and an after mood on a session to see the change.'}</p>`
         : '<p class="empty">Log your mood before and after a session (on the session page) to compare.</p>'}
     </div>
+    <div class="card"><h3>Mood by tag</h3>
+      ${I.tags.length ? `<ul class="list" id="tagList">${I.tags.map((t) => `<li><div class="body"><div class="txt"><b>${cap(t.tag)}</b> · average ${t.avg}</div><div class="meta">${t.n} check-in${t.n === 1 ? '' : 's'}${t.n >= 3 ? ` · ${t.diff > 0 ? '+' + t.diff + ' vs your usual' : t.diff < 0 ? '−' + Math.abs(t.diff) + ' vs your usual' : 'same as your usual'}` : ''}</div></div></li>`).join('')}</ul>
+        <p class="muted small">Compared with your usual once a tag has 3 check-ins.</p>` : '<p class="empty">Tag a check-in on Home (sleep, work…) to see how each goes with your mood.</p>'}
+    </div>
     <div class="card"><h3>What comes up most</h3>
       ${I.words.length ? wordsChart(I.words) + '<p class="muted small">Words in your notes, counted once per note. Common words are left out.</p>' : '<p class="empty">Add a few notes to see recurring themes.</p>'}
     </div>
     <div class="card"><h3>Recent check-ins</h3>
       ${recent.length ? `<ul class="list" id="moodList">${recent.map((m) => {
         const ses = m.session_id && sessionById(m.session_id);
-        return `<li data-moodid="${m.id}"><div class="body"><div class="txt"><b>${m.score}</b> · ${MOOD[m.score]}${m.note ? ' · ' + esc(m.note) : ''}</div><div class="meta">${esc(fmtDay(m.day))}${ses ? ` · ${m.phase} the ${esc(fmtMD(ses.date))} session` : ''}${m.private ? ' <span class="tag priv">private</span>' : ''}</div></div><button class="icon-btn" data-act="delmood" title="Delete">Delete</button></li>`;
+        return `<li data-moodid="${m.id}"><div class="body"><div class="txt"><b>${m.score}</b> · ${MOOD[m.score]}${m.note ? ' · ' + esc(m.note) : ''}</div><div class="meta">${esc(fmtDay(m.day))}${ses ? ` · ${m.phase} the ${esc(fmtMD(ses.date))} session` : ''}${m.tags && m.tags.length ? ' · ' + m.tags.map(cap).join(', ') : ''}${m.private ? ' <span class="tag priv">private</span>' : ''}</div></div><button class="icon-btn" data-act="delmood" title="Delete">Delete</button></li>`;
       }).join('')}</ul>` : '<p class="empty">No check-ins yet.</p>'}
     </div>
     </div></div>`;
   $$('input[name=range]', el).forEach((r) => r.addEventListener('change', () => { insightRange = +r.value; renderInsights(); }));
-  $$('[data-act=delmood]', el).forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Delete this check-in?')) return;
-    try { await api('/api/moods/' + b.closest('[data-moodid]').dataset.moodid, { method: 'DELETE' }); toast('Deleted.'); await load(); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+  $$('[data-act=delmood]', el).forEach((b) => b.addEventListener('click', () => {
+    const id = +b.closest('[data-moodid]').dataset.moodid;
+    deleteWithUndo('mood', id, '/api/moods/' + id, 'Check-in deleted.');
   }));
 }
 
@@ -610,6 +660,12 @@ function renderSettings() {
     <h2>Settings</h2>
     <div class="card"><h3>Therapist</h3><p class="muted small">Optional. Shown on the prep sheet and your sessions. Never sent to the AI.</p>
       <div class="add-row"><input type="text" id="therapist" maxlength="80" value="${esc(S.settings.therapist)}" placeholder="Name" aria-label="Therapist name"><button class="btn" id="saveTherapist">Save</button></div></div>
+    <div class="card"><h3>Sessions</h3><p class="muted small">Repeat adds your next session for you, counting from your latest session's date. Delete one to skip that week.</p>
+      <div class="seg" role="radiogroup" aria-label="Sessions repeat">${[[0, 'Off'], [7, 'Weekly'], [14, 'Every 2 weeks']].map(([v, l]) => `<label><input type="radio" name="repeat" value="${v}" ${S.settings.repeat_every === v ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
+    <div class="card" id="pkCard"><h3>Fingerprint unlock</h3>
+      <p class="muted small">Sign in with your fingerprint or screen lock instead of typing your password. Set it up on each device. "Sign out everywhere" doesn't remove these, so if you lose a device, remove it here.</p>
+      ${S.passkeys.length ? `<ul class="list" id="pkList">${S.passkeys.map((k) => `<li data-pk="${esc(k.id)}"><div class="body"><div class="txt">${esc(k.name)}</div><div class="meta">Added ${esc(fmtStamp(k.created_at))}${k.last_used ? ' · last used ' + esc(fmtStamp(k.last_used)) : ''}</div></div><button class="icon-btn" data-act="pkdel">Remove</button></li>`).join('')}</ul>` : ''}
+      <div id="pkAdd">${PK ? '<button class="btn" id="pkStart">Set up on this device</button>' : '<p class="muted small">This browser can\'t do fingerprint sign-in.</p>'}</div></div>
     <div class="card"><h3>Appearance</h3>
       <div class="seg" role="radiogroup" aria-label="Theme">${[['auto', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}" ${theme === v ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
     <div class="card"><h3>This device</h3>
@@ -617,7 +673,8 @@ function renderSettings() {
       <p class="muted small">On: stays signed in up to 30 days (signs out after 14 days unused). Off: signs out after 30 minutes of inactivity.</p>
       <div class="row"><button class="btn" id="lock2">Lock now</button><button class="btn danger" id="logoutAll">Sign out everywhere</button></div></div>
     <div class="card"><h3>Backup</h3><p class="muted small">Download everything (notes, sessions, takeaways, homework, summaries, check-ins) as a JSON file. Keep it somewhere private.</p>
-      <a class="btn" id="exportBtn" href="/api/export" download>Download my data</a></div>
+      <div class="row"><a class="btn" id="exportBtn" href="/api/export" download>Download my data</a><label class="btn" for="restoreFile">Restore from a backup</label><input type="file" id="restoreFile" accept="application/json,.json" hidden></div>
+      <p class="muted small">Restoring only adds back what's missing. Nothing already in the app is changed or removed.</p></div>
     <div class="card"><h3>Privacy</h3><p class="muted small">Only you can sign in. Notes are stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Check-ins and insights are never sent to the AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else.</p></div>
   </div>`;
   $('#saveTherapist').addEventListener('click', async () => { try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { toast(e.message); } });
@@ -629,6 +686,40 @@ function renderSettings() {
     try { const r = await api('/api/session/keep', { method: 'POST', body: { keep: e.target.checked } }); keepSignedIn = r.keep; bumpIdle(); toast(r.keep ? 'This device will stay signed in.' : 'Back to the 30-minute auto-lock.'); } catch (err) { toast(err.message); }
   });
   $('#lock2').addEventListener('click', () => lock());
+  $$('input[name=repeat]').forEach((r) => r.addEventListener('change', async () => {
+    try { await api('/api/settings', { method: 'PUT', body: { repeat_every: +r.value } }); await load(); toast(+r.value ? 'Sessions repeat. The next one is added for you.' : 'Sessions no longer repeat.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+  }));
+  $$('[data-act=pkdel]').forEach((b) => b.addEventListener('click', async () => {
+    if (!confirm('Remove fingerprint sign-in for this device?')) return;
+    try { await api('/api/passkeys/' + b.closest('[data-pk]').dataset.pk, { method: 'DELETE' }); await load(); toast('Removed.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+  }));
+  if ($('#pkStart')) $('#pkStart').addEventListener('click', () => {
+    $('#pkAdd').innerHTML = `<label class="field"><span>Your password, to confirm it's you</span><input type="password" id="pkPw" autocomplete="current-password" maxlength="1024"></label>
+      <div class="row"><button class="btn primary" id="pkGo">Set up fingerprint</button><button class="btn ghost" id="pkCancel">Cancel</button></div><p class="err" id="pkErr" role="alert"></p>`;
+    $('#pkPw').focus();
+    $('#pkCancel').addEventListener('click', renderSettings);
+    const go = async () => {
+      $('#pkErr').textContent = ''; $('#pkGo').disabled = true;
+      try { await addPasskey($('#pkPw').value); toast('Fingerprint sign-in is set up on this device.'); await load(); }
+      catch (e) { const el = $('#pkErr'); if (el && e.message !== 'signed out') { el.textContent = e.message; $('#pkGo').disabled = false; } }
+    };
+    $('#pkGo').addEventListener('click', go);
+    $('#pkPw').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  });
+  $('#restoreFile').addEventListener('change', async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    if (f.size > 30e6) { toast('That file is too large to be a Notes backup.'); return; }
+    let data;
+    try { data = JSON.parse(await f.text()); } catch { toast("That file isn't a Notes backup."); return; }
+    if (!confirm(`Restore from ${f.name}? Anything missing is added back; nothing already here changes.`)) return;
+    try {
+      const r = await api('/api/import', { method: 'POST', body: data });
+      const a = r.added, parts = [[a.notes, 'note'], [a.sessions, 'session'], [a.items, 'takeaway or homework', 'takeaways or homework'], [a.checkins, 'check-in'], [a.versions, 'summary version']].filter(([n]) => n).map(([n, one, many]) => `${n} ${n === 1 ? one : many || one + 's'}`);
+      await load();
+      toast(`${parts.length ? 'Added back ' + parts.join(', ') : 'Nothing was missing'}.${r.alreadyHere ? ` ${r.alreadyHere} already here.` : ''}${r.skippedBad ? ` ${r.skippedBad} unreadable skipped.` : ''}`);
+    } catch (err) { if (err.message !== 'signed out') toast(err.message); }
+  });
   $('#logoutAll').addEventListener('click', async () => {
     if (!confirm('Sign out on every device, including this one?')) return;
     await flushAll().catch(() => {});
@@ -639,7 +730,148 @@ function renderSettings() {
 
 // ---------- toast ----------
 let toastT;
-function toast(msg) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 3200); }
+function toast(msg, action) {
+  const t = $('#toast'); t.textContent = msg;
+  if (action) { const b = document.createElement('button'); b.className = 'toast-btn'; b.textContent = action.label; b.addEventListener('click', () => { t.hidden = true; action.run(); }); t.append(' ', b); }
+  t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, action ? UNDO_MS : 3200);
+}
+
+// ---------- delete with undo ----------
+// A delete waits a few seconds so it can be undone; until then it is only hidden here. Locking or leaving the app
+// sends it right away. If the app is signed out first, it was never deleted and shows up again.
+const UNDO_MS = 6000;
+const doomed = new Map(); // 'note:3' -> { timer, commit }
+function hideDoomed() {
+  if (!S || !doomed.size) return;
+  const keep = (kind) => (x) => !doomed.has(kind + ':' + x.id);
+  S.notes = S.notes.filter(keep('note'));
+  for (const k of ['fresh', 'carried', 'covered']) S.week[k] = S.week[k].filter(keep('note'));
+  S.items = S.items.filter(keep('item'));
+  S.moods = S.moods.filter(keep('mood'));
+}
+async function deleteWithUndo(kind, id, path, msg) {
+  await flushAll(); // the re-render below must not show older text than what was typed
+  const key = kind + ':' + id;
+  const commit = async () => {
+    const d = doomed.get(key); if (!d) return;
+    clearTimeout(d.timer); doomed.delete(key);
+    try { await api(path, { method: 'DELETE' }); } catch (e) { if (e.message !== 'signed out' && e.status !== 404) toast(e.message); }
+  };
+  doomed.set(key, { timer: setTimeout(commit, UNDO_MS), commit });
+  if (kind === 'note' && editingNote === id) editingNote = null;
+  hideDoomed(); render();
+  toast(msg, { label: 'Undo', run: () => { const d = doomed.get(key); if (!d) return; clearTimeout(d.timer); doomed.delete(key); load().then(() => toast('Restored.')).catch(() => {}); } });
+}
+const commitDeletes = () => Promise.all([...doomed.values()].map((d) => d.commit()));
+
+// ---------- search (in what's already loaded; nothing is sent anywhere) ----------
+const fold = (s) => String(s || '').toLowerCase().replace(/[’‘]/g, "'");
+function marked(text, words) {
+  const f = fold(text), hits = [];
+  for (const w of words) for (let i = f.indexOf(w); i >= 0; i = f.indexOf(w, i + w.length)) hits.push([i, i + w.length]);
+  hits.sort((a, b) => a[0] - b[0]);
+  let out = '', pos = 0;
+  for (const [a, b] of hits) { if (a < pos) continue; out += esc(text.slice(pos, a)) + '<mark>' + esc(text.slice(a, b)) + '</mark>'; pos = b; }
+  return out + esc(text.slice(pos));
+}
+function clip(text, words, len = 180) { // the part around the first match
+  const f = fold(text), at = Math.min(...words.map((w) => f.indexOf(w)).filter((i) => i >= 0));
+  const start = text.length > len ? Math.max(0, Math.min(at - 60, text.length - len)) : 0;
+  return (start ? '…' : '') + marked(text.slice(start, start + len), words) + (start + len < text.length ? '…' : '');
+}
+function searchAll(query) {
+  const words = [...new Set(fold(query).split(/\s+/).filter(Boolean))];
+  if (!words.length) return null;
+  const hit = (t) => { const f = fold(t); return words.every((w) => f.includes(w)); };
+  const dayMs = (d) => dayDate(d).getTime();
+  const out = [];
+  for (const n of S.notes) if (hit(n.text)) out.push({ kind: n.covered_at ? 'Note · covered' : 'Note', text: n.text, t: n.created_at, when: fmtStamp(n.created_at), note: n });
+  for (const s of S.sessions) {
+    if (hit(s.discussed)) out.push({ kind: 'What we discussed', text: s.discussed, t: dayMs(s.date), when: fmtDay(s.date), sid: s.id });
+    if (hit(s.summary)) out.push({ kind: 'Summary for Shelbi', text: s.summary, t: dayMs(s.date), when: fmtDay(s.date), sid: s.id });
+  }
+  for (const i of S.items) if (hit(i.text)) { const s = sessionById(i.session_id); out.push({ kind: i.kind === 'homework' ? 'Homework' : 'Takeaway', text: i.text, t: s ? dayMs(s.date) : i.created_at, when: s ? fmtDay(s.date) : '', sid: i.session_id }); }
+  for (const m of S.moods) if (m.note && hit(m.note)) out.push({ kind: `Check-in · ${m.score} ${MOOD[m.score]}`, text: m.note, t: dayMs(m.day), when: fmtDay(m.day), mood: true });
+  return { words, results: out.sort((a, b) => b.t - a.t) };
+}
+function openSearch() {
+  if (!S) return;
+  $('#search').innerHTML = `<div class="prep-inner"><div class="bar"><button class="btn ghost" id="searchClose">‹ Back</button></div>
+    <input type="search" id="q" placeholder="Search notes, sessions, homework, check-ins" aria-label="Search" autocomplete="off" enterkeyhint="search">
+    <div id="results" class="results" aria-live="polite"></div></div>`;
+  $('#search').hidden = false; document.body.style.overflow = 'hidden';
+  $('#searchClose').addEventListener('click', closeSearch);
+  const q = $('#q'), box = $('#results');
+  let shown = [];
+  q.addEventListener('input', () => {
+    const r = searchAll(q.value);
+    if (!r) { box.innerHTML = ''; shown = []; return; }
+    shown = r.results.slice(0, 100);
+    box.innerHTML = `<p class="muted small" id="resultCount">${r.results.length ? `${r.results.length} result${r.results.length === 1 ? '' : 's'}${r.results.length > 100 ? ', showing the newest 100' : ''}` : 'Nothing found.'}</p>` +
+      shown.map((x, i) => `<button class="result" data-r="${i}"><span class="meta">${esc(x.kind)}${x.when ? ' · ' + esc(x.when) : ''}</span><span class="txt">${clip(x.text, r.words)}</span></button>`).join('');
+  });
+  box.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-r]'); if (!b) return;
+    const x = shown[+b.dataset.r];
+    closeSearch();
+    if (x.mood) return go('insights');
+    const sid = x.sid ?? (x.note.covered_at && x.note.covered_session_id);
+    if (sid && sessionById(sid)) { openSessionId = sid; renderSessions(); go('sessions'); return; }
+    go('week');
+    const card = $(`[data-note="${x.note.id}"]`);
+    if (!card) { toast(`Covered ${fmtStamp(x.note.covered_at)}. It's no longer listed in This week.`); return; }
+    card.scrollIntoView({ block: 'center' }); card.classList.add('flash'); setTimeout(() => card.classList.remove('flash'), 1600);
+  });
+  q.focus();
+}
+function closeSearch() { $('#search').hidden = true; $('#search').innerHTML = ''; if ($('#prep').hidden) document.body.style.overflow = ''; }
+$('#searchBtn').addEventListener('click', async () => { await flushAll(); openSearch(); });
+
+// ---------- passkeys (fingerprint / screen lock) ----------
+const PK = typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials;
+const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s) => { const t = s.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0)); };
+const pkError = (e) => (e.name === 'NotAllowedError' ? 'Fingerprint sign-in was cancelled.' : e.name === 'InvalidStateError' ? 'This device is already set up.' : e.message);
+async function showPasskeyButton() {
+  $('#pkBox').hidden = true;
+  if (!PK) return;
+  try { $('#pkBox').hidden = !(await api('/api/passkey/available')).available; } catch {}
+}
+function deviceName() {
+  const ua = navigator.userAgent;
+  return /Android/.test(ua) ? 'Android phone' : /iPhone|iPad/.test(ua) ? 'iPhone or iPad' : /Windows/.test(ua) ? 'Windows computer' : /Mac/.test(ua) ? 'Mac' : /Linux|CrOS/.test(ua) ? 'Linux computer' : 'This device';
+}
+async function addPasskey(password) {
+  const o = await api('/api/passkey/register-options', { method: 'POST', body: { password } });
+  let cred;
+  try {
+    cred = await navigator.credentials.create({ publicKey: {
+      challenge: unb64u(o.challenge), rp: { id: o.rpId, name: 'Notes' },
+      user: { id: unb64u(o.userId), name: 'David', displayName: 'David' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' },
+      excludeCredentials: o.exclude.map((id) => ({ type: 'public-key', id: unb64u(id) })),
+      attestation: 'none', timeout: 60000,
+    } });
+  } catch (e) { throw new Error(pkError(e)); }
+  const r = cred.response, pub = r.getPublicKey ? r.getPublicKey() : null;
+  if (!pub) throw new Error("This browser can't set up fingerprint sign-in.");
+  await api('/api/passkey/register', { method: 'POST', body: { id: cred.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.getAuthenticatorData()), publicKey: b64u(pub), alg: r.getPublicKeyAlgorithm(), name: deviceName() } });
+}
+$('#pkLogin').addEventListener('click', async () => {
+  $('#loginErr').textContent = ''; $('#pkLogin').disabled = true;
+  try {
+    const o = await api('/api/passkey/login-options', { method: 'POST' });
+    let cred;
+    try { cred = await navigator.credentials.get({ publicKey: { challenge: unb64u(o.challenge), rpId: o.rpId, allowCredentials: o.allow.map((id) => ({ type: 'public-key', id: unb64u(id) })), userVerification: 'required', timeout: 60000 } }); }
+    catch (e) { throw new Error(pkError(e) + ' Try again or use your password.'); }
+    const r = cred.response;
+    const res = await api('/api/passkey/login', { method: 'POST', body: { id: cred.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), keep: $('#keep').checked } });
+    keepSignedIn = res.keep;
+    await load();
+  } catch (e) { $('#loginErr').textContent = e.message; }
+  finally { $('#pkLogin').disabled = false; }
+});
 
 // ---------- boot ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

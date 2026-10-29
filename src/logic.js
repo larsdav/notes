@@ -3,6 +3,8 @@
 
 export const TZ = 'America/Chicago';
 const DAY_MS = 86400000;
+/** Longest text the app keeps, per field. */
+export const LIM = { note: 4000, discussed: 20000, item: 1000, summary: 10000, therapist: 80, mood: 200, passkeyName: 60 };
 
 // ---------- time ----------
 const fmt = new Intl.DateTimeFormat('en-US', {
@@ -162,6 +164,9 @@ export function sessionValid(s, now) {
 // ---------- mood check-ins, streaks, insights (plain counting, no AI) ----------
 export const MOOD_LABELS = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
 export const PHASES = ['before', 'after'];
+export const MOOD_TAGS = ['sleep', 'work', 'family', 'relationship', 'health', 'money', 'friends', 'exercise'];
+/** Known tags only, each once, in list order. */
+export const cleanTags = (v) => (Array.isArray(v) ? MOOD_TAGS.filter((t) => v.includes(t)) : []);
 const r1 = (x) => Math.round(x * 10) / 10;
 
 /**
@@ -228,6 +233,7 @@ export function insights(moods, notes, sessions, today) {
     byDay: moodByDay(moods),
     beforeAfter: beforeAfter(moods, sessions),
     words: topWords(notes.map((n) => n.text)),
+    tags: tagInsights(moods),
     total: moods.length,
     avg7: avgOf(last7), avgPrev7: avgOf(prev7),
   };
@@ -244,4 +250,56 @@ export function moodSince(moods, sinceDay, today) {
     avg: r1(scores.reduce((a, b) => a + b, 0) / scores.length), low: Math.min(...scores), high: Math.max(...scores),
     notes: shown.filter((m) => clean(m.note)).sort((a, b) => a.created_at - b.created_at).map((m) => ({ day: m.day, score: m.score, note: clean(m.note) })),
   };
+}
+
+/** Average mood per tag, most used first: [{ tag, n, avg, diff }], diff being against the average of all check-ins. */
+export function tagInsights(moods) {
+  if (!moods.length) return [];
+  const all = moods.reduce((t, m) => t + m.score, 0) / moods.length;
+  const by = new Map();
+  for (const m of moods) for (const t of m.tags || []) { const o = by.get(t) || { tag: t, sum: 0, n: 0 }; o.sum += m.score; o.n++; by.set(t, o); }
+  return [...by.values()].sort((a, b) => b.n - a.n || (a.tag < b.tag ? -1 : 1)).map((o) => ({ tag: o.tag, n: o.n, avg: r1(o.sum / o.n), diff: r1(o.sum / o.n - all) }));
+}
+
+// ---------- repeating sessions ----------
+export const REPEATS = [0, 7, 14];
+/** Next date of a repeating session: the latest session's date plus whole steps of `every` days, today or later. */
+export function nextRepeatDate(sessions, every, today) {
+  if (!REPEATS.includes(every) || !every || !sessions.length) return null;
+  const latest = sessions.reduce((a, s) => (s.date > a ? s.date : a), '');
+  let d = addDays(latest, every);
+  while (d < today) d = addDays(d, every);
+  return d;
+}
+
+// ---------- restore from backup ----------
+const isInt = (v) => Number.isSafeInteger(v);
+const optInt = (v) => v == null || isInt(v);
+const isId = (v) => isInt(v) && v > 0;
+const isText = (v, max, allowEmpty = true) => typeof v === 'string' && v.length <= max && (allowEmpty || v.trim() !== '');
+const bit = (v) => (v ? 1 : 0);
+/**
+ * Checks a backup file (from /api/export) row by row before anything is written. A row that doesn't fit is
+ * dropped and counted, never guessed at. Returns null when the file isn't a Notes backup at all.
+ */
+export function cleanBackup(data) {
+  if (!data || typeof data !== 'object' || data.app !== 'Notes') return null;
+  const out = { notes: [], sessions: [], items: [], moods: [], versions: [], settings: {}, bad: 0 };
+  const take = (list, ok, map, into) => {
+    for (const r of Array.isArray(list) ? list : []) { if (r && typeof r === 'object' && ok(r)) into.push(map(r)); else out.bad++; }
+  };
+  take(data.notes, (r) => isId(r.id) && isText(r.text, LIM.note, false) && optInt(r.covered_at) && optInt(r.covered_session_id) && isInt(r.created_at) && isInt(r.updated_at),
+    (r) => ({ id: r.id, text: r.text, starred: bit(r.starred), private: bit(r.private), covered_at: r.covered_at ?? null, covered_session_id: r.covered_session_id ?? null, created_at: r.created_at, updated_at: r.updated_at }), out.notes);
+  take(data.sessions, (r) => isId(r.id) && validDay(r.date) && isText(r.discussed ?? '', LIM.discussed) && isText(r.summary ?? '', LIM.summary) && (r.summary_tone == null || Object.hasOwn(TONES, r.summary_tone)) && optInt(r.summary_at) && isInt(r.created_at) && isInt(r.updated_at),
+    (r) => ({ id: r.id, date: r.date, discussed: r.discussed ?? '', discussed_private: bit(r.discussed_private), summary: r.summary ?? '', summary_tone: r.summary_tone ?? null, summary_at: r.summary_at ?? null, created_at: r.created_at, updated_at: r.updated_at }), out.sessions);
+  take(data.items, (r) => isId(r.id) && isId(r.session_id) && (r.kind === 'takeaway' || r.kind === 'homework') && isText(r.text, LIM.item, false) && optInt(r.done_at) && isInt(r.created_at),
+    (r) => ({ id: r.id, session_id: r.session_id, kind: r.kind, text: r.text, private: bit(r.private), done: bit(r.done), done_at: r.done_at ?? null, created_at: r.created_at }), out.items);
+  take(data.mood_checkins, (r) => isId(r.id) && validDay(r.day) && isInt(r.score) && r.score >= 1 && r.score <= 5 && isText(r.note ?? '', LIM.mood) && optInt(r.session_id) && (r.phase == null || PHASES.includes(r.phase)) && (r.phase == null) === (r.session_id == null) && isInt(r.created_at),
+    (r) => ({ id: r.id, day: r.day, score: r.score, note: r.note ?? '', private: bit(r.private), session_id: r.session_id ?? null, phase: r.phase ?? null, created_at: r.created_at, tags: cleanTags(r.tags) }), out.moods);
+  take(data.summary_versions, (r) => isId(r.id) && isId(r.session_id) && isText(r.text, LIM.summary, false) && (r.tone == null || Object.hasOwn(TONES, r.tone)) && isInt(r.created_at),
+    (r) => ({ id: r.id, session_id: r.session_id, text: r.text, tone: r.tone ?? null, created_at: r.created_at }), out.versions);
+  const st = data.settings && typeof data.settings === 'object' ? data.settings : {};
+  if (isText(st.therapist, LIM.therapist)) out.settings.therapist = st.therapist.trim();
+  if (REPEATS.map(String).includes(st.repeat_every)) out.settings.repeat_every = st.repeat_every;
+  return out;
 }
