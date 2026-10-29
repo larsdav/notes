@@ -178,7 +178,11 @@ async function draft(env, sid, body) {
     const msg = String((err && err.message) || err);
     // nothing came back, so this attempt doesn't count toward the daily cap
     await env.DB.prepare('UPDATE ai_usage SET drafts = MAX(drafts - 1, 0) WHERE day = ?').bind(today).run();
-    if (isQuotaError(msg)) return json({ error: "Today's free AI allowance on Cloudflare is used up. It resets at 7 PM Central. Your notes are safe, and you can try again then.", quota: true }, 429);
+    if (isQuotaError(msg)) {
+      const utcMidnight = new Date(); utcMidnight.setUTCHours(24, 0, 0, 0); // the allowance resets at 00:00 UTC: 7 PM CDT, 6 PM CST
+      const reset = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric' }).format(utcMidnight);
+      return json({ error: `Today's free AI allowance on Cloudflare is used up. It resets at ${reset} Central. Your notes are safe, and you can try again then.`, quota: true }, 429);
+    }
     console.error('ai error');
     return json({ error: "The drafting service didn't answer. Please try again in a minute." }, 502);
   }

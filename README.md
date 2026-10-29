@@ -58,7 +58,7 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 - D1 database `weekly-notes` (`schema.sql`): notes, therapy_sessions, items, mood_checkins, settings, ai_usage,
   auth_sessions, login_attempts.
 - Workers AI binding `AI`, model `@cf/openai/gpt-oss-120b`. A draft costs about 20 to 28 neurons; the free
-  allowance is 10,000 per day, which resets at 7 PM Central. The app allows 20 drafts per day.
+  allowance is 10,000 per day, which resets at midnight UTC (7 PM Central in summer, 6 PM in winter). The app allows 20 drafts per day.
 - Pure logic lives in `src/logic.js`: carry-over, the prep sheet, the AI prompt builder, session expiry, and the
   streak and insight counting (`streakInfo`, `moodByDay`, `beforeAfter`, `topWords`, `insights`, `moodSince`).
   Unit tests are in `test/logic.test.mjs`.
