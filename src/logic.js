@@ -106,7 +106,9 @@ const clean = (s) => String(s || '').replace(/\r/g, '').trim();
  *   exclude = { discussed: bool, items: [ids], notes: [ids] }
  */
 export function buildSummaryPrompt({ session, items = [], notes = [], tone = 'warm', exclude = {} }) {
-  const exItems = new Set((exclude.items || []).map(Number)), exNotes = new Set((exclude.notes || []).map(Number));
+  const ids = (v) => new Set(Array.isArray(v) ? v.map(Number) : []);
+  exclude = exclude && typeof exclude === 'object' ? exclude : {};
+  const exItems = ids(exclude.items), exNotes = ids(exclude.notes);
   const mine = items.filter((i) => i.session_id === session.id);
   const keepItem = (i) => !i.private && !exItems.has(i.id) && clean(i.text);
   const takeaways = mine.filter((i) => i.kind === 'takeaway' && keepItem(i));
@@ -141,6 +143,15 @@ export function extractText(res) {
 export const isQuotaError = (msg) => /4006|daily free allocation|neurons? (limit|allocation)|exceeded.*(neuron|allocation)|quota/i.test(String(msg || ''));
 
 // ---------- auth sessions ----------
+/** Rate-limit key: IPv4 as is, IPv6 grouped by /64. Expands "::" first so 2001:db8::5:1 and 2001:db8::6:1 share a key. */
+export function ipKey(raw) {
+  const ip = String(raw || 'unknown').toLowerCase();
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [head, tail] = ip.split('::');
+  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
+  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
+  return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
+}
 export const IDLE_MS = 30 * 60e3, KEEP_IDLE_MS = 14 * DAY_MS, ABS_MS = 30 * DAY_MS;
 export function sessionValid(s, now) {
   if (!s) return false;

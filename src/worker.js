@@ -1,6 +1,6 @@
 // Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, dayOf, validDay, sessionValid, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES } from './logic.js';
+import { TZ, dayOf, validDay, sessionValid, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, ipKey, PHASES } from './logic.js';
 
 const COOKIE = '__Host-wn';
 const MAX_FAILS = 5, FAIL_WINDOW_MS = 15 * 60e3;   // per IP (IPv6 grouped by /64)
@@ -37,8 +37,8 @@ function json(data, status = 200, extra = {}) {
 // ---------- assets ----------
 const b64bytes = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 function serveAsset(name, request) {
+  if (!Object.hasOwn(ASSETS, name)) return null; // not ASSETS[name]: "/__proto__" or "/constructor" would hit Object.prototype
   const a = ASSETS[name];
-  if (!a) return null;
   const etag = `"${ASSET_VERSION}-${a.h}"`;
   const cc = name.startsWith('icons/') ? 'public, max-age=86400' : 'no-cache';
   const h = { 'content-type': a.type, 'cache-control': cc, etag };
@@ -88,12 +88,19 @@ async function getSession(request, env) {
 }
 const csrfOk = (request, url) => request.headers.get('x-notes') === '1' && request.headers.get('origin') === url.origin;
 
+// A JSON body that is null, a number or an array would otherwise crash `body.x` / `has(body, x)` with a 500.
+async function readBody(request) {
+  const b = await request.json().catch(() => null);
+  return b && typeof b === 'object' && !Array.isArray(b) ? b : {};
+}
+// A session id from the client: a positive integer, else NaN (so it fails the lookup instead of binding NaN).
+const idOf = (v) => (Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : NaN);
+
 async function login(request, env) {
-  const body = await request.json().catch(() => ({}));
+  const body = await readBody(request);
   if (typeof body.password !== 'string' || !body.password || body.password.length > 1024) return json({ error: 'Enter your password.' }, 400);
   if (!env.PASSWORD_HASH) return json({ error: 'Sign-in is not configured yet.' }, 503);
-  const rawIp = request.headers.get('cf-connecting-ip') || 'unknown';
-  const ip = rawIp.includes(':') ? rawIp.split(':').slice(0, 4).join(':') + '::/64' : rawIp;
+  const ip = ipKey(request.headers.get('cf-connecting-ip'));
   const now = Date.now();
   const [mine, total, recent] = await env.DB.batch([
     env.DB.prepare('SELECT COUNT(*) AS n, MIN(at) AS first FROM login_attempts WHERE ip = ? AND at > ?').bind(ip, now - FAIL_WINDOW_MS),
@@ -169,6 +176,8 @@ async function draft(env, sid, body) {
     res = await env.AI.run(AI_MODEL, { messages: p.messages, reasoning_effort: 'low', max_tokens: 1500, temperature: 0.3 });
   } catch (err) {
     const msg = String((err && err.message) || err);
+    // nothing came back, so this attempt doesn't count toward the daily cap
+    await env.DB.prepare('UPDATE ai_usage SET drafts = MAX(drafts - 1, 0) WHERE day = ?').bind(today).run();
     if (isQuotaError(msg)) return json({ error: "Today's free AI allowance on Cloudflare is used up. It resets at 7 PM Central. Your notes are safe, and you can try again then.", quota: true }, 429);
     console.error('ai error');
     return json({ error: "The drafting service didn't answer. Please try again in a minute." }, 502);
@@ -190,7 +199,7 @@ async function api(request, env, url) {
 
   const s = await getSession(request, env);
   if (!s) return json({ error: 'Signed out' }, 401, { 'set-cookie': clearCookie() });
-  const body = write ? await request.json().catch(() => ({})) : {};
+  const body = write ? await readBody(request) : {};
   const now = Date.now();
 
   if (p === '/api/me' && m === 'GET') return json({ ok: true, keep: !!s.keep });
@@ -245,8 +254,8 @@ async function api(request, env, url) {
       if (has(body, 'private')) u.private = bit(body.private);
       if (has(body, 'covered')) {
         if (body.covered) {
-          let sid = body.session_id == null ? null : Number(body.session_id);
-          if (sid != null && !(await env.DB.prepare('SELECT id FROM therapy_sessions WHERE id = ?').bind(sid).first())) return json({ error: 'Unknown session.' }, 400);
+          const sid = body.session_id == null ? null : idOf(body.session_id);
+          if (sid != null && (Number.isNaN(sid) || !(await env.DB.prepare('SELECT id FROM therapy_sessions WHERE id = ?').bind(sid).first()))) return json({ error: 'Unknown session.' }, 400);
           u.covered_at = n.covered_at || now; u.covered_session_id = sid ?? n.covered_session_id;
         } else { u.covered_at = null; u.covered_session_id = null; }
       }
@@ -265,9 +274,9 @@ async function api(request, env, url) {
     if (!validDay(day) || day > today) return json({ error: 'Pick a valid day (not in the future).' }, 400);
     const phase = body.phase == null ? null : PHASES.includes(body.phase) ? body.phase : undefined;
     if (phase === undefined) return json({ error: 'Unknown phase.' }, 400);
-    const sid = body.session_id == null ? null : Number(body.session_id);
+    const sid = body.session_id == null ? null : idOf(body.session_id);
     if ((phase == null) !== (sid == null)) return json({ error: 'A before/after check-in needs a session.' }, 400);
-    if (sid != null && !(await env.DB.prepare('SELECT id FROM therapy_sessions WHERE id = ?').bind(sid).first())) return json({ error: 'Unknown session.' }, 400);
+    if (sid != null && (Number.isNaN(sid) || !(await env.DB.prepare('SELECT id FROM therapy_sessions WHERE id = ?').bind(sid).first()))) return json({ error: 'Unknown session.' }, 400);
     const note = (str(body.note, LIM.mood) || '').replace(/\s+/g, ' ').trim();
     const ins = env.DB.prepare('INSERT INTO mood_checkins (day, score, note, private, session_id, phase, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
       .bind(day, score, note, bit(body.private), sid, phase, now);

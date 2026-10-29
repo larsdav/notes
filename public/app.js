@@ -55,7 +55,7 @@ function fmtDay(d, long) {
 }
 
 // ---------- autosave ----------
-const savers = new Set();
+const savers = new Set(), inflight = new Set(); // waiting to save / saving now
 function autosaver(fn, statusEl, delay = 900) {
   let t = null, pending = null, chain = Promise.resolve();
   const status = (s) => { const el = typeof statusEl === 'function' ? statusEl() : statusEl; if (el) el.textContent = s; };
@@ -65,12 +65,14 @@ function autosaver(fn, statusEl, delay = 900) {
     if (v === null) return chain;
     status('Saving…');
     chain = chain.then(() => fn(v)).then(() => { if (pending === null) status('Saved'); }).catch((e) => { status('Not saved'); if (e.message !== 'signed out') toast(e.message); });
+    const c = chain; inflight.add(c); c.finally(() => inflight.delete(c));
     return chain;
   };
   const api_ = { push(v) { pending = v; status('…'); clearTimeout(t); t = setTimeout(run, delay); savers.add(api_); }, flush: run };
   return api_;
 }
-const flushAll = () => Promise.all([...savers].map((s) => s.flush()));
+// Waits for pending and in-flight saves, so a re-render never shows (and then re-saves) text older than what was typed.
+const flushAll = () => Promise.all([...[...savers].map((s) => s.flush()), ...inflight]);
 
 // ---------- login / lock ----------
 function wipe() {
@@ -78,7 +80,7 @@ function wipe() {
   for (const id of ['home', 'sessions', 'insights', 'settings']) $('#tab-' + id).innerHTML = '';
   $('#weekList').innerHTML = ''; $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
   composeId = null;
-  $('#prep').innerHTML = ''; $('#prep').hidden = true;
+  $('#prep').innerHTML = ''; $('#prep').hidden = true; document.body.style.overflow = ''; // prep sheet may have been open
 }
 function showLogin(msg) {
   savers.clear(); wipe();
@@ -120,6 +122,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- load + render ----------
 async function load() {
+  await flushAll();
   const [st, me] = await Promise.all([api('/api/state'), api('/api/me')]);
   keepSignedIn = me.keep;
   S = st;
