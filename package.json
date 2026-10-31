@@ -7,7 +7,7 @@
   "scripts": {
     "icons": "python3 scripts/make-icons.py",
     "build": "node scripts/build.mjs",
-    "dev": "node scripts/build.mjs && wrangler dev",
+    "dev": "node scripts/build.mjs && wrangler dev --config wrangler.local.toml",
     "test": "node --test test/logic.test.mjs test/access.test.mjs",
     "test:api": "node test/api.mjs",
     "test:ui": "node test/ui.mjs"

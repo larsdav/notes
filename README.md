@@ -115,7 +115,7 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 npm run build                     # inline assets + bundle
 npm test                          # unit tests
 node scripts/mk-deploy.mjs devvars && npx wrangler d1 execute weekly-notes --local --file schema.sql
-npx wrangler dev --port 8787      # local (no AI binding locally; drafting shows as unavailable)
+npx wrangler dev --config wrangler.local.toml --port 8787   # local (no AI locally; drafting shows as unavailable)
 BASE=http://localhost:8787 node test/api.mjs main
 BASE=http://localhost:8787 node test/api.mjs features   # local only
 BASE=http://localhost:8787 SHOTS=/tmp/shots CHROME=/path/to/chrome node test/ui.mjs
@@ -141,39 +141,27 @@ BASE=https://<worker-url> CF_ACCESS_CLIENT_ID=... CF_ACCESS_CLIENT_SECRET=... no
 All test data starts with "TEST". On an empty database only, delete everything with SQL afterwards (notes, therapy_sessions, items,
 mood_checkins, settings, ai_usage).
 
-## Set up Cloudflare Access
+## Cloudflare Access setup
 
-1. In the Cloudflare dashboard, open the Worker, then **Settings**, **Domains & Routes**, and turn on **Cloudflare
-   Access** for the `workers.dev` URL. (Or, in Zero Trust, **Access**, **Applications**, add a self-hosted application
-   for the Worker's hostname.) This also sets up your Zero Trust team if you don't have one.
-2. In the Access application: the policy allows your email (action Allow, include: Emails). **One-time PIN** is the
-   login method. Set the session duration (for example 1 week or 1 month).
-3. Copy the application's **Application Audience (AUD) tag** and your team domain (`<team>.cloudflareaccess.com`,
-   in Zero Trust, Settings).
-4. Give the Worker these variables (plain text, not secrets), either in the dashboard (Worker, Settings, Variables)
-   or in the environment when running `node scripts/mk-deploy.mjs deploy`:
-   - `ACCESS_TEAM_DOMAIN`: `<team>.cloudflareaccess.com`
-   - `ACCESS_AUD`: the AUD tag
-   - `ACCESS_EMAILS`: your email (several can be separated with commas)
-   - `ACCESS_SERVICE_TOKENS` (optional): service token client ids for the live smoke test
-5. Deploy. Until the variables are set the app answers "Sign-in is not configured yet."
-6. Clean up what the password sign-in left behind: delete the Worker secret `PASSWORD_HASH`, and optionally drop the
-   unused tables:
-   `node scripts/mk-deploy.mjs sql "DROP TABLE IF EXISTS auth_sessions" "DROP TABLE IF EXISTS login_attempts" "DROP TABLE IF EXISTS passkeys" "DROP TABLE IF EXISTS webauthn_challenges"`.
+- The Zero Trust Access application **Notes** covers `weekly-notes.therealdavidlarsen.workers.dev` (and the Worker
+  itself). Its policy **Only David** allows one email, the login method is a one-time PIN by email, and a sign-in
+  lasts 30 days. It is the same setup as the Daily Word app.
+- The Worker's settings are in `wrangler.toml` `[vars]`: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` (the Notes app's AUD tag)
+  and `ACCESS_EMAILS`. `scripts/mk-deploy.mjs deploy` sends them with every deploy. To let someone else in, add their
+  email both to the Access policy and to `ACCESS_EMAILS`.
+- `ACCESS_SERVICE_TOKENS` (optional, for the live smoke test): see Develop and test.
 
 To sign out every device, revoke the sessions in Zero Trust (Access, Applications, the app, Revoke existing tokens).
 
-## Deploy with wrangler
+## Deploy
 
-`wrangler.toml` is for local dev and has no AI binding, so don't `wrangler deploy` with it. Use a config that
-matches the metadata in `scripts/mk-deploy.mjs` (D1 `DB`, AI `AI`, the `ACCESS_*` variables, observability off) and
-upload the built bundle:
+**Every push to `main` deploys.** The Worker is connected to this repo through Cloudflare Workers Builds, which runs
+`npm run build` and then `npx wrangler deploy` with `wrangler.toml` (D1, Workers AI, the `ACCESS_*` variables, logs
+off). Secrets on the Worker are kept. So `wrangler.toml` must always be the complete production config, and
+anything pushed to `main` goes live within a few minutes.
 
-```sh
-npm run build
-npx wrangler d1 execute weekly-notes --remote --file schema.sql   # additive, safe on live data
-npx wrangler deploy --config <deploy.toml> --no-bundle
-```
+Schema changes are not part of a deploy: run `npx wrangler d1 execute weekly-notes --remote --file schema.sql`
+(additive, safe on live data), or the `schema` script below, before pushing code that needs them.
 
 ## Deploy (no wrangler login; through the Cloudflare API)
 
@@ -183,6 +171,5 @@ before a deploy; it never drops or rewrites data.
 `node scripts/mk-deploy.mjs schema|deploy|sql "..."` writes a script to `/tmp/wn-deploy/`. Run each script with the
 Cloudflare MCP `execute` tool on account `5d52800e9af3efd357985ee6297e1025`.
 
-`deploy` writes the `ACCESS_*` variables to the Worker if `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` and `ACCESS_EMAILS`
-(and optionally `ACCESS_SERVICE_TOKENS`) are set in the environment. Without them it keeps the variables already on
-the Worker (`keep_bindings`), for example ones set in the dashboard.
+`deploy` sends the `ACCESS_*` variables from `wrangler.toml` `[vars]` (an environment variable of the same name
+overrides one) and keeps existing secrets.

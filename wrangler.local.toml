@@ -1,0 +1,25 @@
+# Local dev config (`npm run dev`): the same as wrangler.toml minus Workers AI, which needs a Cloudflare login, so
+# drafting shows as unavailable locally. .dev.vars (from `node scripts/mk-deploy.mjs devvars`) overrides [vars].
+name = "weekly-notes"
+main = "dist/worker.js"
+compatibility_date = "2026-05-01"
+workers_dev = true
+preview_urls = false
+
+# No Workers Logs: request URLs and errors stay out of Cloudflare's logs.
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "weekly-notes"
+database_id = "f6bf672f-476d-4bd6-a944-cefe3e509743"
+
+# Sign-in is Cloudflare Access (Zero Trust app "Notes"). Not secrets. scripts/mk-deploy.mjs deploys these; for local dev,
+# `node scripts/mk-deploy.mjs devvars` writes .dev.vars with test values, which override them locally.
+[vars]
+ACCESS_TEAM_DOMAIN = "therealdavidlarsen.cloudflareaccess.com"
+# Audience (AUD) tag of the Access application "Notes"; the Worker refuses tokens for any other app
+ACCESS_AUD = "b8f1db8f680056d6955b44f98ec5eda082c8e481d2c78184840ceda100ae9618"
+# Who may use the app (comma-separated). The Access policy "Only David" must allow them too.
+ACCESS_EMAILS = "therealdavidlarsen@gmail.com"

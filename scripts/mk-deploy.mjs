@@ -1,9 +1,7 @@
 // Writes code files for the Cloudflare MCP `execute` tool (API deploy without wrangler login).
 //   node scripts/mk-deploy.mjs schema | deploy | sql "SQL..." [more SQL] | devvars
 // Files land in /tmp/wn-deploy/ and are passed to the tool as "$file:/tmp/wn-deploy/<name>.js".
-// deploy: sign-in is Cloudflare Access. If ACCESS_TEAM_DOMAIN, ACCESS_AUD and ACCESS_EMAILS (and optionally
-// ACCESS_SERVICE_TOKENS) are set in the environment they are written to the Worker as plain-text variables; if not,
-// the values already on the Worker (set in the dashboard or by an earlier deploy) are kept.
+// deploy: sign-in is Cloudflare Access; the ACCESS_* values in wrangler.toml [vars] go to the Worker as plain-text variables.
 // devvars: writes .dev.vars for `wrangler dev` with a throwaway Access signing key (localhost only; see test/access-dev.mjs).
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 const root = new URL('..', import.meta.url).pathname;
@@ -18,10 +16,11 @@ if (cmd === 'schema') {
   return { ok: r.success, objects: t.result[0].results.map((x) => x.name) }; }`);
 } else if (cmd === 'deploy') {
   const script = readFileSync(root + 'dist/worker.js', 'utf8');
-  const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS'].filter((k) => process.env[k]).map((k) => ({ type: 'plain_text', name: k, text: process.env[k] }));
-  if (vars.length && !['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS'].every((k) => process.env[k])) throw new Error('set all of ACCESS_TEAM_DOMAIN, ACCESS_AUD and ACCESS_EMAILS, or none (to keep the values on the Worker)');
-  if (!vars.length) console.log('note: no ACCESS_* values in the environment; the Worker keeps the ones it has');
-  // Without ACCESS_* here, keep_bindings keeps the plain-text variables already on the Worker (e.g. set in the dashboard).
+  // The ACCESS_* variables come from [vars] in wrangler.toml (an environment variable of the same name overrides one).
+  const tomlVars = Object.fromEntries([...(readFileSync(root + 'wrangler.toml', 'utf8').split(/^\[vars\]$/m)[1] || '').split(/^\[/m)[0].matchAll(/^([A-Z_]+)\s*=\s*"([^"]*)"/gm)].map((m) => [m[1], m[2]]));
+  const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS'].map((k) => [k, process.env[k] || tomlVars[k]]).filter(([, v]) => v).map(([name, text]) => ({ type: 'plain_text', name, text }));
+  for (const k of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS']) if (!vars.some((v) => v.name === k)) throw new Error(`missing ${k} in wrangler.toml [vars]`);
+  console.log('access:', vars.map((v) => `${v.name}=${v.text.slice(0, 24)}`).join(' '));
   const metadata = { main_module: 'worker.js', compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: false } };
   writeFileSync(`${dir}/deploy.js`, `async () => {
 const script = ${JSON.stringify(script)};
