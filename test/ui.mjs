@@ -1,34 +1,32 @@
 // Headless UI tests at 390px (phone) and 1280px (computer) + screenshots. Uses clearly fake "TEST" data and
-// deletes it at the end. Password from NOTES_PASSWORD_DAVID (never printed; screenshots never show it).
-//   BASE=... SHOTS=/workspace/song-requests-shots/notes node test/ui.mjs
+// deletes it at the end. Signed in with a test Cloudflare Access token (see test/access-dev.mjs). LOCAL ONLY.
+//   BASE=... SHOTS=/tmp/wn-shots CHROME=/path/to/chrome node test/ui.mjs
 import { chromium } from 'playwright-core';
 import { mkdirSync } from 'node:fs';
+import { authHeaders, DEV } from './access-dev.mjs';
 const BASE = process.env.BASE.replace(/\/$/, '');
 const ORIGIN = new URL(BASE).origin;
 const SHOTS = process.env.SHOTS || '/tmp/wn-shots';
 mkdirSync(SHOTS, { recursive: true });
-const PW = process.env.NOTES_PASSWORD_DAVID;
 let pass = 0, fail = 0; const out = [];
 const ok = (c, n, x = '') => { c ? pass++ : fail++; out.push(`${c ? 'PASS' : 'FAIL'} ${n}${!c && x ? ' — ' + x : ''}`); };
 const t0 = new Date();
 const browser = await chromium.launch({ executablePath: process.env.CHROME || '/usr/bin/google-chrome', args: ['--no-sandbox'] });
 
+// Signed in through "Access": every request from the page carries the test token. Service workers are blocked so
+// every request goes through the page (and gets the header).
 async function open(width, height) {
-  const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 500 ? 2 : 1, timezoneId: 'America/Chicago', permissions: ['clipboard-read', 'clipboard-write'] });
+  const auth = await authHeaders();
+  const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: width < 500 ? 2 : 1, timezoneId: 'America/Chicago', permissions: ['clipboard-read', 'clipboard-write'], extraHTTPHeaders: auth, serviceWorkers: 'block' });
   const p = await ctx.newPage();
-  const errors = []; p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/status of 40[013]/.test(m.text())) errors.push(m.text()); });
+  const errors = []; p.on('pageerror', (e) => errors.push(e.message)); p.on('console', (m) => { if (m.type() === 'error' && !/status of 40[0134]/.test(m.text())) errors.push(m.text()); });
   const external = []; p.on('request', (r) => { if (!r.url().startsWith(ORIGIN)) external.push(r.url()); });
   p.on('dialog', (d) => d.accept());
   await p.goto(BASE + '/');
-  await p.waitForSelector('#login:not([hidden])');
-  return { ctx, p, errors, external };
+  return { ctx, p, errors, external, signOutAccess: () => ctx.setExtraHTTPHeaders({}), signInAccess: async () => ctx.setExtraHTTPHeaders(await authHeaders()) };
 }
-async function signIn(p, keep = false) {
-  if (keep) await p.check('#keep');
-  await p.fill('#password', PW);
-  await p.click('#loginBtn');
+async function signIn(p) {
   await p.waitForSelector('#app:not([hidden])');
-  ok(await p.$eval('#password', (e) => e.value === ''), 'password field cleared after sign-in');
 }
 const tab = (p, t) => p.click(`#tabs button[data-tab=${t}]`);
 const settle = (p) => p.waitForLoadState('networkidle').catch(() => {});
@@ -38,13 +36,6 @@ let draftText = '';
 {
   const { ctx, p, errors, external } = await open(390, 844);
   ok(await p.title() === 'Notes', 'phone: title is Notes');
-  ok(!/therap|session/i.test(await p.textContent('#login')), 'phone: login screen is neutral');
-  ok((await p.textContent('#loginErr')) === '', 'phone: no error message on first visit');
-  await p.screenshot({ path: `${SHOTS}/login-390.png` });
-  await p.fill('#password', 'TEST-wrong-on-purpose');
-  await p.click('#loginBtn');
-  await p.waitForFunction(() => document.querySelector('#loginErr').textContent.length > 0);
-  ok(/didn't work/.test(await p.textContent('#loginErr')), 'phone: wrong password shows an error');
   await signIn(p);
   ok(/David/.test(await p.textContent('#tab-home h2')), 'phone: home greets David');
   ok(await p.isVisible('#homeAdd') && await p.isVisible('#homePrep'), 'phone: big Add a note + Next session prep buttons');
@@ -201,19 +192,27 @@ let draftText = '';
   await p.screenshot({ path: `${SHOTS}/home-390.png`, fullPage: true });
   ok(external.length === 0, 'phone: no third-party requests', external.join(' '));
   ok(errors.length === 0, 'phone: no console errors', errors.join(' | '));
-  // lock
-  await p.click('#lockBtn');
+  // the Access sign-in runs out: Access answers API calls with a redirect to its sign-in page
+  await p.route('**/api/state', (r) => r.fulfill({ status: 302, headers: { location: `https://${DEV.team}/cdn-cgi/access/login/x` } }));
+  await tab(p, 'week'); await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await p.waitForSelector('#login:not([hidden])');
-  ok(await p.$eval('#app', (e) => e.hidden) && (await p.textContent('#tab-home')) === '', 'phone: Lock hides and clears the app');
-  await p.reload(); await p.waitForSelector('#login:not([hidden])');
-  ok(true, 'phone: still locked after reload');
+  ok(await p.$eval('#app', (e) => e.hidden) && (await p.textContent('#tab-home')) === '', 'phone: an expired Access sign-in hides and clears the app');
+  ok(/sign-in ran out/.test(await p.textContent('#loginMsg')) && !/therap|session/i.test(await p.textContent('#login')), 'phone: signed-out screen says so, and is neutral');
+  await p.screenshot({ path: `${SHOTS}/login-390.png` });
+  await p.unroute('**/api/state');
+  await p.click('#signInBtn');
+  await p.waitForSelector('#app:not([hidden])');
+  ok(true, 'phone: Sign in carries on when Access is signed in again');
+  // Sign out goes to the Access sign-out page
+  await Promise.all([p.waitForURL('**/cdn-cgi/access/logout'), p.click('#lockBtn')]);
+  ok(true, 'phone: Sign out goes to /cdn-cgi/access/logout');
   await ctx.close();
 }
 
 // ================= computer =================
 {
   const { ctx, p, errors, external } = await open(1280, 860);
-  await signIn(p, true);
+  await signIn(p);
   const cols = await p.$eval('.home-grid', (e) => getComputedStyle(e).gridTemplateColumns.split(' ').length);
   ok(cols === 2, 'desktop: home in two columns', cols);
   ok(await p.$eval('#tabs', (e) => getComputedStyle(e).position) !== 'fixed', 'desktop: tabs in the header');
@@ -221,7 +220,7 @@ let draftText = '';
   await p.screenshot({ path: `${SHOTS}/home-1280.png` });
   // settings: therapist
   await tab(p, 'settings');
-  ok(await p.isChecked('#keepToggle'), 'desktop: keep-signed-in reflected in settings');
+  ok((await p.textContent('#tab-settings')).includes('Signed in as ' + DEV.email), 'desktop: settings show who is signed in');
   await p.fill('#therapist', 'TEST Dr. Example');
   await p.click('#saveTherapist');
   await p.waitForFunction(() => document.querySelector('#therapist').value === 'TEST Dr. Example');
@@ -300,14 +299,13 @@ let draftText = '';
     return a.notes.length + a.sessions.length + a.items.length + a.moods.length + (a.settings.therapist ? 1 : 0);
   });
   ok(left === 0, 'desktop: TEST data deleted', left);
-  await p.click('#lock2');
-  await p.waitForSelector('#login:not([hidden])');
-  ok(true, 'desktop: Lock now from settings');
+  await Promise.all([p.waitForURL('**/cdn-cgi/access/logout'), p.click('#lock2')]);
+  ok(true, 'desktop: Sign out from settings');
   await ctx.close();
 }
 // ================= newer features (phone) =================
 {
-  const { ctx, p, errors, external } = await open(390, 844);
+  const { ctx, p, errors, external, signOutAccess, signInAccess } = await open(390, 844);
   await signIn(p);
   const state = () => p.evaluate(async () => (await fetch('/api/state')).json());
   const hideToast = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; });
@@ -389,11 +387,11 @@ let draftText = '';
   // signed out mid-typing: the text is saved after signing back in
   await p.fill('#discussed', 'TEST restored walrus talk, and more');
   await p.waitForFunction(() => document.querySelector('#discStatus').textContent === 'Saved', null, { timeout: 8000 });
-  await p.evaluate(() => fetch('/api/logout', { method: 'POST', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: '{}' }));
+  await signOutAccess();
   await p.fill('#discussed', 'TEST typed after the session ended');
   await p.waitForSelector('#login:not([hidden])', { timeout: 8000 });
-  ok(/what you were typing will be saved/.test(await p.textContent('#loginErr')), 'features: signed out mid-typing says the text will be saved');
-  await p.fill('#password', PW); await p.click('#loginBtn');
+  ok(/what you were typing will be saved/.test(await p.textContent('#loginMsg')), 'features: signed out mid-typing says the text will be saved');
+  await signInAccess(); await p.click('#signInBtn');
   await p.waitForSelector('#app:not([hidden]) #discussed');
   ok((await p.inputValue('#discussed')) === 'TEST typed after the session ended' && (await state()).sessions.find((s) => s.id === 900001).discussed === 'TEST typed after the session ended', 'features: after signing back in, the text is saved and the session is still open');
 
@@ -411,33 +409,6 @@ let draftText = '';
   await p.check('input[name=repeat][value="0"]', { force: true });
   await p.waitForFunction(() => /no longer repeat/.test(document.querySelector('#toast').textContent));
 
-  // fingerprint unlock with a virtual authenticator
-  const cdp = await ctx.newCDPSession(p);
-  await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-  await hideToast();
-  await p.click('#pkStart');
-  await p.fill('#pkPw', 'TEST-wrong-password');
-  await p.click('#pkGo');
-  await p.waitForFunction(() => /didn't work/.test(document.querySelector('#pkErr').textContent));
-  ok(await p.isVisible('#app'), 'features: wrong password when adding fingerprint shows an error, stays signed in');
-  await p.fill('#pkPw', PW);
-  await p.click('#pkGo');
-  await p.waitForSelector('#pkList [data-pk]', { timeout: 10000 });
-  ok(/Linux computer|This device/.test(await p.textContent('#pkList')), 'features: fingerprint set up and listed');
-  await p.screenshot({ path: `${SHOTS}/settings-passkey-390.png`, fullPage: true });
-  await p.click('#lock2');
-  await p.waitForSelector('#login:not([hidden])');
-  await p.waitForSelector('#pkBox:not([hidden])');
-  await p.screenshot({ path: `${SHOTS}/login-passkey-390.png` });
-  await p.click('#pkLogin');
-  await p.waitForSelector('#app:not([hidden])', { timeout: 10000 });
-  ok(true, 'features: unlock with fingerprint');
-  await tab(p, 'settings');
-  await p.click('#pkList [data-act=pkdel]');
-  await p.waitForFunction(() => !document.querySelector('#pkList'));
-  ok(!(await state()).passkeys.length, 'features: remove fingerprint sign-in');
-
   ok(external.length === 0, 'features: no third-party requests', external.join(' '));
   ok(errors.length === 0, 'features: no console errors', errors.join(' | '));
   const left = await p.evaluate(async () => {
@@ -450,7 +421,6 @@ let draftText = '';
     return a.notes.length + a.sessions.length + a.items.length + a.moods.length;
   });
   ok(left === 0, 'features: TEST data deleted', left);
-  await p.click('#lockBtn');
   await ctx.close();
 }
 await browser.close();

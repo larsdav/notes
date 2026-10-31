@@ -11,7 +11,7 @@
 <meta name="apple-mobile-web-app-title" content="Notes">
 <meta name="application-name" content="Notes">
 <title>Notes</title>
-<link rel="manifest" href="/manifest.webmanifest">
+<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
 <link rel="icon" type="image/png" href="/icons/favicon-32.png">
 <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png">
 <link rel="stylesheet" href="/app.css">
@@ -23,16 +23,9 @@
   <div class="login-card">
     <img src="/icons/icon-192.png" alt="" class="login-logo" width="56" height="56">
     <h1>Notes</h1>
-    <p class="muted">Sign in to continue.</p>
-    <form id="loginForm" autocomplete="on">
-      <input type="text" name="username" id="loginUsername" value="David" autocomplete="username" hidden>
-      <label class="field"><span>Password</span><input type="password" id="password" name="password" autocomplete="current-password" required maxlength="1024"></label>
-      <label class="check"><input type="checkbox" id="keep"> Keep me signed in on this device</label>
-      <p class="hint muted">If unchecked, you'll be signed out after 30 minutes of inactivity.</p>
-      <button type="submit" class="btn primary wide" id="loginBtn">Sign in</button>
-      <div id="pkBox" hidden><p class="or"><span>or</span></p><button type="button" class="btn wide" id="pkLogin">Unlock with fingerprint</button></div>
-      <p id="loginErr" class="err" role="alert"></p>
-    </form>
+    <p class="muted" id="loginMsg">You're signed out.</p>
+    <button type="button" class="btn primary wide" id="signInBtn">Sign in</button>
+    <p id="loginErr" class="err" role="alert"></p>
   </div>
 </main>
 
@@ -48,7 +41,7 @@
     </nav>
     <div class="top-actions">
       <button class="btn ghost icon" id="searchBtn" title="Search" aria-label="Search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></svg></button>
-      <button class="btn ghost lock" id="lockBtn" title="Lock now">Lock</button>
+      <button class="btn ghost lock" id="lockBtn" title="Sign out">Sign out</button>
     </div>
   </header>
   <main class="wrap">

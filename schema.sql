@@ -41,19 +41,6 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) 
 -- AI drafts per Chicago day (cap 20) and the neurons they reported.
 CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, drafts INTEGER NOT NULL DEFAULT 0, neurons REAL NOT NULL DEFAULT 0) WITHOUT ROWID;
 
--- Sign-in sessions: only the SHA-256 of the random cookie token is stored.
-CREATE TABLE IF NOT EXISTS auth_sessions (
-  token_hash TEXT PRIMARY KEY,
-  created_at INTEGER NOT NULL,
-  last_seen INTEGER NOT NULL,
-  keep INTEGER NOT NULL DEFAULT 0
-) WITHOUT ROWID;
-
--- Failed sign-ins, for rate limiting.
-CREATE TABLE IF NOT EXISTS login_attempts (id INTEGER PRIMARY KEY, ip TEXT NOT NULL, at INTEGER NOT NULL);
-CREATE INDEX IF NOT EXISTS idx_attempts ON login_attempts(ip, at);
-CREATE INDEX IF NOT EXISTS idx_attempts_at ON login_attempts(at);
-
 -- Mood check-ins (1-5). Daily ones have no session; before/after ones attach to a session (one per phase).
 -- Never sent to the AI; private ones are also left off the prep sheet.
 CREATE TABLE IF NOT EXISTS mood_checkins (
@@ -82,15 +69,5 @@ CREATE TABLE IF NOT EXISTS summary_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_versions_session ON summary_versions(session_id);
 
--- Passkeys (fingerprint / screen-lock sign-in). Only public keys are stored.
-CREATE TABLE IF NOT EXISTS passkeys (
-  id TEXT PRIMARY KEY,                       -- credential id, base64url
-  public_key TEXT NOT NULL,                  -- SPKI, base64url
-  alg INTEGER NOT NULL,                      -- -7 (ES256) | -257 (RS256)
-  name TEXT NOT NULL DEFAULT '',
-  sign_count INTEGER NOT NULL DEFAULT 0,
-  created_at INTEGER NOT NULL,
-  last_used INTEGER
-) WITHOUT ROWID;
--- One-time WebAuthn challenges, valid for 5 minutes.
-CREATE TABLE IF NOT EXISTS webauthn_challenges (challenge TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at INTEGER NOT NULL) WITHOUT ROWID;
+-- Sign-in is Cloudflare Access, so the app keeps no sign-in tables. A database from before the switch may still have
+-- auth_sessions, login_attempts, passkeys and webauthn_challenges; nothing uses them, and they can be dropped (README).

@@ -1,18 +1,11 @@
-// Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user.
+// Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user, signed in through Cloudflare Access.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, LIM, dayOf, validDay, sessionValid, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, ipKey, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup } from './logic.js';
-import { b64u, challengeOf, verifyRegistration, verifyAssertion } from './webauthn.js';
+import { TZ, LIM, dayOf, validDay, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup } from './logic.js';
+import { teamIssuer, listOf, keyStore, verifyAccess } from './access.js';
 
-const COOKIE = '__Host-wn';
-const MAX_FAILS = 5, FAIL_WINDOW_MS = 15 * 60e3;   // per IP (IPv6 grouped by /64)
-const TOTAL_FAILS = 10;                             // from any IP, same window
-const GLOBAL_FAILS = 20, GLOBAL_WINDOW_MS = 60e3;   // hard throttle
-const KEEP_COOKIE_S = 30 * 86400;
 const AI_MODEL = '@cf/openai/gpt-oss-120b';
 const DRAFTS_PER_DAY = 20;
 const VERSIONS_KEPT = 10;                           // earlier summaries per session
-const MAX_PASSKEYS = 10, CHALLENGE_MS = 5 * 60e3, MAX_CHALLENGES = 50;
-const enc = new TextEncoder();
 
 // ---------- headers ----------
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -48,52 +41,35 @@ function serveAsset(name, request) {
   return new Response(a.b64 ? b64bytes(a.b64) : a.body, { headers: h });
 }
 
-// ---------- crypto ----------
-const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-const unhex = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16));
-const sha256 = (s) => crypto.subtle.digest('SHA-256', enc.encode(s));
-const CT_METHOD = typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.timingSafeEqual === 'function' ? 'native' : 'manual';
-function sameBytes(a, b) {
-  if (CT_METHOD === 'native') return crypto.subtle.timingSafeEqual(a, b);
-  const x = new Uint8Array(a), y = new Uint8Array(b);
-  let d = 0; for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
-  return d === 0;
-}
-// The secret holds a salted hash made by scripts/mk-deploy.mjs, so the plain password is never stored in Cloudflare:
-//   v2:<iterations>:<salt hex>:<PBKDF2-SHA256 hex>   (current)
-//   v1:<salt hex>:<sha256 hex of salt + password>    (older; still accepted until the secret is rotated)
-async function passwordMatches(given, secret) {
-  const v2 = /^v2:(\d{4,6}):([0-9a-f]{32}):([0-9a-f]{64})$/.exec(secret || '');
-  if (v2) {
-    const iterations = Math.min(+v2[1], 100000); // Workers' PBKDF2 limit
-    const key = await crypto.subtle.importKey('raw', enc.encode(given), 'PBKDF2', false, ['deriveBits']);
-    const got = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: unhex(v2[2]), iterations }, key, 256);
-    return sameBytes(got, unhex(v2[3]).buffer);
+// ---------- sign-in (Cloudflare Access) ----------
+// Settings (Worker variables, not secrets): ACCESS_TEAM_DOMAIN (<team>.cloudflareaccess.com), ACCESS_AUD (the Access
+// application's AUD tag), ACCESS_EMAILS (who may use the app) and, optionally, ACCESS_SERVICE_TOKENS (service token
+// client ids, for the live tests). Local dev only: ACCESS_DEV_CERTS holds test signing keys, and is refused anywhere
+// but localhost so it can never open the real app.
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+const keyStores = new Map(); // issuer -> key lookup, kept while the isolate lives
+function accessKeys(issuer, env, dev) {
+  const id = dev ? 'dev:' + env.ACCESS_DEV_CERTS : issuer;
+  if (!keyStores.has(id)) {
+    keyStores.set(id, keyStore(dev ? async () => JSON.parse(env.ACCESS_DEV_CERTS) : async () => {
+      const r = await fetch(issuer + '/cdn-cgi/access/certs');
+      if (!r.ok) throw new Error('certs ' + r.status);
+      return r.json();
+    }));
   }
-  const v1 = /^v1:([0-9a-f]{32}):([0-9a-f]{64})$/.exec(secret || '');
-  if (!v1) return false;
-  return sameBytes(await sha256(v1[1] + given), unhex(v1[2]).buffer);
+  return keyStores.get(id);
 }
-const randomToken = () => b64u(crypto.getRandomValues(new Uint8Array(32)));
-
-// ---------- auth sessions ----------
-function cookieToken(request) {
-  const m = (request.headers.get('cookie') || '').match(/(?:^|;\s*)__Host-wn=([A-Za-z0-9_-]{43})(?:;|$)/);
-  return m ? m[1] : null;
-}
-const setCookie = (token, keep) => `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict${keep ? `; Max-Age=${KEEP_COOKIE_S}` : ''}`;
-const clearCookie = () => `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`;
-
-async function getSession(request, env) {
-  const t = cookieToken(request);
-  if (!t) return null;
-  const th = hex(await sha256(t));
-  const s = await env.DB.prepare('SELECT token_hash, created_at, last_seen, keep FROM auth_sessions WHERE token_hash = ?').bind(th).first();
-  const now = Date.now();
-  if (!s) return null;
-  if (!sessionValid(s, now)) { await env.DB.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').bind(th).run(); return null; }
-  if (now - s.last_seen > 60e3) await env.DB.prepare('UPDATE auth_sessions SET last_seen = ? WHERE token_hash = ?').bind(now, th).run(); // sliding, throttled to save writes
-  return { ...s, token: t };
+/** { user } when the request carries a valid Access token for an allowed email; { error, status } otherwise. */
+async function accessUser(request, env, url) {
+  const issuer = teamIssuer(env.ACCESS_TEAM_DOMAIN), aud = String(env.ACCESS_AUD || '').trim();
+  const emails = listOf(env.ACCESS_EMAILS), services = listOf(env.ACCESS_SERVICE_TOKENS);
+  const dev = !!env.ACCESS_DEV_CERTS;
+  if (!issuer || !aud || !(emails.length || services.length) || (dev && !LOCAL_HOSTS.has(url.hostname))) return { error: 'Sign-in is not configured yet.', status: 503 };
+  const token = request.headers.get('cf-access-jwt-assertion');
+  if (!token) return { error: 'Signed out', status: 401 };
+  let user = null;
+  try { user = await verifyAccess(token, { issuer, aud, emails, services, getKey: accessKeys(issuer, env, dev) }); } catch {}
+  return user ? { user } : { error: 'Signed out', status: 401 };
 }
 const csrfOk = (request, url) => request.headers.get('x-notes') === '1' && request.headers.get('origin') === url.origin;
 
@@ -104,103 +80,6 @@ async function readBody(request) {
 }
 // A session id from the client: a positive integer, else NaN (so it fails the lookup instead of binding NaN).
 const idOf = (v) => (Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v) : NaN);
-
-/**
- * Checks the password under the sign-in limits. Returns null when it is right, else the response to send.
- * `wrongStatus` lets a signed-in caller (adding a passkey) answer 403, so the app doesn't read it as "signed out".
- */
-async function checkPassword(request, env, password, wrongStatus = 401) {
-  if (typeof password !== 'string' || !password || password.length > 1024) return json({ error: 'Enter your password.' }, 400);
-  if (!env.PASSWORD_HASH) return json({ error: 'Sign-in is not configured yet.' }, 503);
-  const ip = ipKey(request.headers.get('cf-connecting-ip'));
-  const now = Date.now();
-  // Record this attempt and count in one batch (a D1 transaction) before checking the password. Counting first and
-  // recording only after a wrong password let a burst of parallel requests all read the same count and get through.
-  const [ins, mine, total, recent] = await env.DB.batch([
-    env.DB.prepare('INSERT INTO login_attempts (ip, at) VALUES (?, ?) RETURNING id').bind(ip, now),
-    env.DB.prepare('SELECT COUNT(*) AS n, MIN(at) AS first FROM login_attempts WHERE ip = ? AND at > ?').bind(ip, now - FAIL_WINDOW_MS),
-    env.DB.prepare('SELECT COUNT(*) AS n, MIN(at) AS first FROM login_attempts WHERE at > ?').bind(now - FAIL_WINDOW_MS),
-    env.DB.prepare('SELECT COUNT(*) AS n FROM login_attempts WHERE at > ?').bind(now - GLOBAL_WINDOW_MS),
-  ]);
-  const m0 = mine.results[0], t0 = total.results[0]; // both include this attempt
-  const busy = recent.results[0].n > GLOBAL_FAILS;
-  const lockedBy = m0.n > MAX_FAILS ? m0 : t0.n > TOTAL_FAILS ? t0 : null;
-  if (busy || lockedBy) {
-    // a refused attempt checks nothing, so it doesn't stretch the lockout
-    await env.DB.prepare('DELETE FROM login_attempts WHERE id = ?').bind(ins.results[0].id).run();
-    if (busy) return json({ error: 'Too many sign-in attempts right now. Try again in a minute.', locked: true }, 429, { 'retry-after': '60' });
-    const wait = Math.max(1, Math.ceil((lockedBy.first + FAIL_WINDOW_MS - now) / 60e3));
-    return json({ error: `Too many tries. Please wait about ${wait} minute${wait === 1 ? '' : 's'} and try again.`, locked: true }, 429, { 'retry-after': String(wait * 60) });
-  }
-  if (!(await passwordMatches(password, env.PASSWORD_HASH))) {
-    await env.DB.prepare('DELETE FROM login_attempts WHERE at < ?').bind(now - 86400e3).run();
-    const left = Math.min(MAX_FAILS - m0.n, TOTAL_FAILS - t0.n);
-    return json({ error: left > 0 ? `That password didn't work. ${left} ${left === 1 ? 'try' : 'tries'} left.` : "That password didn't work. Sign-in is paused for 15 minutes." }, wrongStatus);
-  }
-  await env.DB.prepare('DELETE FROM login_attempts').run();
-  return null;
-}
-async function signedIn(env, keepIn) {
-  const keep = keepIn ? 1 : 0, now = Date.now();
-  const token = randomToken();
-  await env.DB.batch([
-    env.DB.prepare('INSERT INTO auth_sessions (token_hash, created_at, last_seen, keep) VALUES (?, ?, ?, ?)').bind(hex(await sha256(token)), now, now, keep),
-    env.DB.prepare('DELETE FROM auth_sessions WHERE created_at < ? OR last_seen < ? OR (keep = 0 AND last_seen < ?)').bind(now - 30 * 86400e3, now - 14 * 86400e3, now - 30 * 60e3),
-  ]);
-  return json({ ok: true, keep: !!keep }, 200, { 'set-cookie': setCookie(token, keep) });
-}
-async function login(request, env) {
-  const body = await readBody(request);
-  return (await checkPassword(request, env, body.password)) || signedIn(env, body.keep);
-}
-
-// ---------- passkeys (fingerprint / screen-lock sign-in) ----------
-const B64U = (v, max) => typeof v === 'string' && v.length > 0 && v.length <= max && /^[A-Za-z0-9_-]+$/.test(v);
-const USER_ID = 'bm90ZXMtdXNlcg'; // "notes-user": one user, so one fixed WebAuthn user handle
-async function newChallenge(env, kind) {
-  const now = Date.now();
-  const [, live] = await env.DB.batch([
-    env.DB.prepare('DELETE FROM webauthn_challenges WHERE created_at < ?').bind(now - CHALLENGE_MS),
-    env.DB.prepare('SELECT COUNT(*) AS n FROM webauthn_challenges'),
-  ]);
-  if (live.results[0].n >= MAX_CHALLENGES) return null;
-  const challenge = randomToken();
-  await env.DB.prepare('INSERT INTO webauthn_challenges (challenge, kind, created_at) VALUES (?, ?, ?)').bind(challenge, kind, now).run();
-  return challenge;
-}
-// One use only: deleting it is what makes a replayed sign-in fail.
-async function useChallenge(env, clientDataJSON, kind) {
-  let ch = null; try { ch = challengeOf(clientDataJSON); } catch {}
-  if (!ch) return null;
-  const r = await env.DB.prepare('DELETE FROM webauthn_challenges WHERE challenge = ? AND kind = ? AND created_at > ? RETURNING challenge').bind(ch, kind, Date.now() - CHALLENGE_MS).first();
-  return r ? r.challenge : null;
-}
-const PK_FAIL = "Fingerprint sign-in didn't work. Use your password.";
-async function passkeyLogin(request, env, url) {
-  const b = await readBody(request);
-  if (!B64U(b.id, 512) || !B64U(b.clientDataJSON, 4096) || !B64U(b.authenticatorData, 4096) || !B64U(b.signature, 1024)) return json({ error: PK_FAIL }, 400);
-  const challenge = await useChallenge(env, b.clientDataJSON, 'get');
-  const pk = await env.DB.prepare('SELECT id, public_key, alg, sign_count FROM passkeys WHERE id = ?').bind(b.id).first();
-  if (!challenge || !pk) return json({ error: PK_FAIL }, 400);
-  let r;
-  try { r = await verifyAssertion(b, { challenge, origin: url.origin, rpId: url.hostname }, { publicKey: pk.public_key, alg: pk.alg, signCount: pk.sign_count }); }
-  catch { return json({ error: PK_FAIL }, 400); }
-  await env.DB.prepare('UPDATE passkeys SET sign_count = ?, last_used = ? WHERE id = ?').bind(r.signCount, Date.now(), pk.id).run();
-  return signedIn(env, b.keep);
-}
-async function passkeyRegister(env, url, b) {
-  if (!B64U(b.id, 512) || !B64U(b.clientDataJSON, 4096) || !B64U(b.authenticatorData, 4096) || !B64U(b.publicKey, 1024) || !Number.isInteger(b.alg)) return json({ error: "That didn't work. Please try again." }, 400);
-  const challenge = await useChallenge(env, b.clientDataJSON, 'create');
-  if (!challenge) return json({ error: 'That took too long. Please try again.' }, 400);
-  let r;
-  try { r = await verifyRegistration(b, { challenge, origin: url.origin, rpId: url.hostname }); }
-  catch { return json({ error: "That didn't work. Please try again." }, 400); }
-  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM passkeys').first();
-  if (n.n >= MAX_PASSKEYS) return json({ error: `You can have up to ${MAX_PASSKEYS} devices. Remove one first.` }, 400);
-  const name = (str(b.name, LIM.passkeyName) || '').trim() || 'This device';
-  await env.DB.prepare('INSERT OR REPLACE INTO passkeys (id, public_key, alg, name, sign_count, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(r.id, r.publicKey, r.alg, name, r.signCount, Date.now()).run();
-  return json({ ok: true, id: r.id, name }, 201);
-}
 
 // ---------- data ----------
 const str = (v, max) => (typeof v === 'string' ? v.replace(/\r/g, '').slice(0, max) : null);
@@ -240,18 +119,14 @@ async function state(env) {
   const now = Date.now(), today = dayOf(now);
   let d = await loadAll(env);
   if (await addRepeatSession(env, d, today)) d = await loadAll(env);
-  const [u, pk] = await env.DB.batch([
-    env.DB.prepare('SELECT drafts FROM ai_usage WHERE day = ?').bind(today),
-    env.DB.prepare('SELECT id, name, created_at, last_used FROM passkeys ORDER BY created_at'),
-  ]);
+  const u = await env.DB.prepare('SELECT drafts FROM ai_usage WHERE day = ?').bind(today).first();
   return {
     tz: TZ, now, today,
     settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0 },
     notes: d.notes, sessions: d.sessions, items: d.items, moods: d.moods,
     week: weekView(d.notes, d.sessions, d.items, today),
     insights: insights(d.moods, d.notes, d.sessions, today),
-    passkeys: pk.results,
-    ai: { model: AI_MODEL, draftsToday: u.results[0] ? u.results[0].drafts : 0, limit: DRAFTS_PER_DAY, enabled: !!env.AI },
+    ai: { model: AI_MODEL, draftsToday: u ? u.drafts : 0, limit: DRAFTS_PER_DAY, enabled: !!env.AI },
   };
 }
 
@@ -327,43 +202,16 @@ async function restore(env, body) {
 }
 
 // ---------- router ----------
-async function api(request, env, url) {
+async function api(request, env, url, user) {
   const p = url.pathname, m = request.method;
-  if (p === '/api/health' && m === 'GET') return json({ ok: true, constantTime: CT_METHOD, tz: TZ });
+  if (p === '/api/health' && m === 'GET') return json({ ok: true, tz: TZ });
   const write = m !== 'GET' && m !== 'HEAD';
   if (write && !csrfOk(request, url)) return json({ error: 'Blocked (bad origin or missing header).' }, 403);
-  if (p === '/api/login' && m === 'POST') return login(request, env);
-  // signed-out passkey sign-in
-  if (p === '/api/passkey/available' && m === 'GET') return json({ available: !!(await env.DB.prepare('SELECT 1 FROM passkeys LIMIT 1').first()) });
-  if (p === '/api/passkey/login-options' && m === 'POST') {
-    const ids = (await env.DB.prepare('SELECT id FROM passkeys').all()).results.map((r) => r.id);
-    if (!ids.length) return json({ error: 'No fingerprint sign-in is set up yet. Use your password.' }, 400);
-    const challenge = await newChallenge(env, 'get');
-    if (!challenge) return json({ error: 'Too many sign-in attempts right now. Try again in a few minutes.' }, 429);
-    return json({ challenge, rpId: url.hostname, allow: ids });
-  }
-  if (p === '/api/passkey/login' && m === 'POST') return passkeyLogin(request, env, url);
-
-  const s = await getSession(request, env);
-  if (!s) return json({ error: 'Signed out' }, 401, { 'set-cookie': clearCookie() });
   const body = write ? await readBody(request) : {};
   const now = Date.now();
 
-  if (p === '/api/me' && m === 'GET') return json({ ok: true, keep: !!s.keep });
+  if (p === '/api/me' && m === 'GET') return json({ ok: true, email: user.email || null });
   if (p === '/api/state' && m === 'GET') return json(await state(env));
-  if (p === '/api/logout' && m === 'POST') {
-    await env.DB.prepare('DELETE FROM auth_sessions WHERE token_hash = ?').bind(s.token_hash).run();
-    return json({ ok: true }, 200, { 'set-cookie': clearCookie() });
-  }
-  if (p === '/api/logout-all' && m === 'POST') {
-    const r = await env.DB.prepare('DELETE FROM auth_sessions').run();
-    return json({ ok: true, ended: r.meta.changes }, 200, { 'set-cookie': clearCookie() });
-  }
-  if (p === '/api/session/keep' && m === 'POST') {
-    const keep = bit(body.keep);
-    await env.DB.prepare('UPDATE auth_sessions SET keep = ?, last_seen = ? WHERE token_hash = ?').bind(keep, now, s.token_hash).run();
-    return json({ ok: true, keep: !!keep }, 200, { 'set-cookie': setCookie(s.token, keep) });
-  }
   if (p === '/api/settings' && m === 'PUT') {
     const set = [];
     if (has(body, 'therapist')) { const t = str(body.therapist, LIM.therapist); if (t == null) return json({ error: 'Nothing to save.' }, 400); set.push(['therapist', t.trim()]); }
@@ -386,22 +234,6 @@ async function api(request, env, url) {
     return json({ app: 'Notes', exported_at: new Date(now).toISOString(), tz: TZ, settings: d.settings, notes: d.notes, sessions: d.sessions, items: d.items, mood_checkins: d.moods, summary_versions: v.results }, 200, { 'content-disposition': `attachment; filename="notes-backup-${stamp}.json"` });
   }
   if (p === '/api/import' && m === 'POST') return restore(env, body);
-
-  // passkeys (signed in): adding one needs the password again
-  if (p === '/api/passkey/register-options' && m === 'POST') {
-    const bad = await checkPassword(request, env, body.password, 403);
-    if (bad) return bad;
-    const challenge = await newChallenge(env, 'create');
-    if (!challenge) return json({ error: 'Too many attempts right now. Try again in a few minutes.' }, 429);
-    const ids = (await env.DB.prepare('SELECT id FROM passkeys').all()).results.map((r) => r.id);
-    return json({ challenge, rpId: url.hostname, userId: USER_ID, exclude: ids });
-  }
-  if (p === '/api/passkey/register' && m === 'POST') return passkeyRegister(env, url, body);
-  const pm = p.match(/^\/api\/passkeys\/([A-Za-z0-9_-]{1,512})$/);
-  if (pm && m === 'DELETE') {
-    const r = await env.DB.prepare('DELETE FROM passkeys WHERE id = ?').bind(pm[1]).run();
-    return r.meta.changes ? json({ ok: true }) : json({ error: 'Not found' }, 404);
-  }
 
   // notes
   if (p === '/api/notes' && m === 'POST') {
@@ -550,7 +382,13 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
-      if (url.pathname.startsWith('/api/')) return withSec(await api(request, env, url));
+      // Everything, the page included, needs a valid Access sign-in (Access normally stops anyone else before this).
+      const who = await accessUser(request, env, url);
+      if (who.error) {
+        if (url.pathname.startsWith('/api/')) return withSec(json({ error: who.error }, who.status));
+        return withSec(new Response(who.status === 503 ? 'Sign-in is not configured yet.' : 'Please sign in through Cloudflare Access.', { status: who.status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } }));
+      }
+      if (url.pathname.startsWith('/api/')) return withSec(await api(request, env, url, who.user));
       if (request.method !== 'GET' && request.method !== 'HEAD') return withSec(new Response('Method not allowed', { status: 405 }));
       const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
       const res = serveAsset(name, request);

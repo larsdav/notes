@@ -144,23 +144,6 @@ export function extractText(res) {
 /** True when Workers AI refused because the account's free daily allocation is used up. */
 export const isQuotaError = (msg) => /4006|daily free allocation|neurons? (limit|allocation)|exceeded.*(neuron|allocation)|quota/i.test(String(msg || ''));
 
-// ---------- auth sessions ----------
-/** Rate-limit key: IPv4 as is, IPv6 grouped by /64. Expands "::" first so 2001:db8::5:1 and 2001:db8::6:1 share a key. */
-export function ipKey(raw) {
-  const ip = String(raw || 'unknown').toLowerCase();
-  if (!ip.includes(':') || ip.includes('.')) return ip;
-  const [head, tail] = ip.split('::');
-  const h = head ? head.split(':') : [], t = tail ? tail.split(':') : [];
-  const groups = tail === undefined ? h : [...h, ...Array(Math.max(0, 8 - h.length - t.length)).fill('0'), ...t];
-  return groups.slice(0, 4).map((g) => (parseInt(g, 16) || 0).toString(16)).join(':') + '::/64';
-}
-export const IDLE_MS = 30 * 60e3, KEEP_IDLE_MS = 14 * DAY_MS, ABS_MS = 30 * DAY_MS;
-export function sessionValid(s, now) {
-  if (!s) return false;
-  if (now - s.created_at > ABS_MS) return false;
-  return now - s.last_seen <= (s.keep ? KEEP_IDLE_MS : IDLE_MS);
-}
-
 // ---------- mood check-ins, streaks, insights (plain counting, no AI) ----------
 export const MOOD_LABELS = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
 export const PHASES = ['before', 'after'];

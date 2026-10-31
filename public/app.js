@@ -1,6 +1,6 @@
 'use strict';
-// Notes client. All data comes from /api (same origin, cookie session). Nothing is stored on the device
-// except the light/dark theme choice. (A passkey lives in the phone's own password manager, not in this app.)
+// Notes client. All data comes from /api (same origin). Sign-in is Cloudflare Access, in front of the whole app; its
+// cookie is Cloudflare's, not this app's. Nothing is stored on the device except the light/dark theme choice.
 const TZ = 'America/Chicago';
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -11,8 +11,7 @@ let S = null;                 // last /api/state
 let tab = 'home';
 let openSessionId = null;     // session detail being viewed
 let editingNote = null;       // note id being edited inline
-let keepSignedIn = false;
-let idleTimer = null;
+let signedInAs = null;          // email from Cloudflare Access
 const exclusions = new Map(); // session id -> Set of keys left out of the next AI draft ('d', 'i:<id>', 'n:<id>')
 const tones = new Map();      // session id -> tone
 const drafts = new Map();     // unsent text in check-in / prompt boxes, kept across re-renders (memory only)
@@ -29,12 +28,13 @@ const PROMPTS = {
 
 // ---------- API ----------
 async function api(path, { method = 'GET', body } = {}) {
-  const opt = { method, credentials: 'same-origin', headers: {} };
+  // redirect: 'manual' — when the Access sign-in has run out, Access answers with a redirect to its sign-in page
+  const opt = { method, credentials: 'same-origin', headers: {}, redirect: 'manual' };
   if (method !== 'GET') { opt.headers['x-notes'] = '1'; opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body || {}); }
   let res;
   try { res = await fetch(path, opt); } catch { throw new Error("Couldn't reach the server. Check your connection."); }
+  if (res.type === 'opaqueredirect' || res.status === 401) { showLogin(S ? 'Your sign-in ran out. Please sign in again.' : '', true); throw new Error('signed out'); }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && path !== '/api/login') { showLogin(S ? 'You were signed out. Please sign in again.' : '', true); throw new Error('signed out'); }
   if (!res.ok) throw Object.assign(new Error(data.error || 'Something went wrong.'), { status: res.status, data });
   return data;
 }
@@ -69,7 +69,7 @@ function autosaver(fn, statusEl, delay = 900) {
     status('Saving…');
     chain = chain.then(() => fn(v)).then((r) => { if (pending === null) status(typeof r === 'string' ? r : 'Saved'); }).catch((e) => {
       // signed out: keep the text queued; it is saved by the load() that follows signing back in
-      if (e.message === 'signed out') { if (pending === null) { pending = v; savers.add(api_); } $('#loginErr').textContent = UNSAVED; return; }
+      if (e.message === 'signed out') { if (pending === null) { pending = v; savers.add(api_); } $('#loginMsg').textContent = UNSAVED; return; }
       status('Not saved'); toast(e.message);
     });
     const c = chain; inflight.add(c); c.finally(() => inflight.delete(c));
@@ -81,9 +81,9 @@ function autosaver(fn, statusEl, delay = 900) {
 // Waits for pending and in-flight saves, so a re-render never shows (and then re-saves) text older than what was typed.
 const flushAll = () => Promise.all([...[...savers].map((s) => s.flush()), ...inflight]);
 
-// ---------- login / lock ----------
-// keep: signed out by the server, or saves still waiting. Unsaved text, the composer and where you were stay in memory
-// (never on the device) and are saved after you sign back in. A lock with everything saved clears all of it.
+// ---------- signed out ----------
+// keep: signed out by Access, or saves still waiting. Unsaved text, the composer and where you were stay in memory
+// (never on the device) and are saved after you sign back in. Signing out with everything saved clears all of it.
 function wipe(keep) {
   S = null;
   for (const id of ['home', 'sessions', 'insights', 'settings']) $('#tab-' + id).innerHTML = '';
@@ -101,39 +101,32 @@ function showLogin(msg, keep) {
   $('#app').hidden = true;
   document.body.className = 'out';
   $('#login').hidden = false;
-  $('#password').value = '';
-  $('#loginErr').textContent = savers.size ? UNSAVED : msg || '';
-  clearTimeout(idleTimer);
-  showPasskeyButton();
-}
-$('#loginForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
+  $('#loginMsg').textContent = savers.size ? UNSAVED : msg || "You're signed out.";
   $('#loginErr').textContent = '';
-  $('#loginBtn').disabled = true;
-  try {
-    const r = await api('/api/login', { method: 'POST', body: { password: $('#password').value, keep: $('#keep').checked } });
-    keepSignedIn = r.keep;
-    $('#password').value = '';
-    await load();
-  } catch (err) { $('#loginErr').textContent = err.message; }
-  finally { $('#loginBtn').disabled = false; }
+}
+// Sign in: if Access is already signed in again (another tab, or the connection is back), just carry on. Otherwise go
+// to the Access sign-in page: in this tab when nothing is waiting to save, else in a new tab so the unsaved text in
+// this one survives; coming back to this tab then saves it.
+$('#signInBtn').addEventListener('click', async () => {
+  $('#loginErr').textContent = ''; $('#signInBtn').disabled = true;
+  try { await load(); return; } catch (e) { if (e.message !== 'signed out') { $('#loginErr').textContent = e.message; return; } }
+  finally { $('#signInBtn').disabled = false; }
+  if (!savers.size) { location.reload(); return; }
+  window.open('/', '_blank', 'noopener');
+  $('#loginErr').textContent = 'Sign in on the new tab, then come back here.';
 });
-async function lock(msg = 'Locked.') {
+async function signOut() {
   await flushAll().catch(() => {});
   await commitDeletes();
-  try { await api('/api/logout', { method: 'POST' }); } catch {}
-  showLogin(msg);
+  wipe(false);
+  location.href = '/cdn-cgi/access/logout'; // ends the Cloudflare Access sign-in on this browser
 }
-$('#lockBtn').addEventListener('click', () => lock());
-function bumpIdle() {
-  clearTimeout(idleTimer);
-  if (S && !keepSignedIn) idleTimer = setTimeout(() => lock('Signed out after 30 minutes of inactivity.'), 30 * 60e3);
-}
-for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, bumpIdle, { passive: true });
+$('#lockBtn').addEventListener('click', () => signOut());
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') { flushAll().catch(() => {}); commitDeletes(); return; }
   const a = document.activeElement;
   if (S && !(a && (a.tagName === 'TEXTAREA' || a.tagName === 'INPUT'))) load().catch(() => {});
+  else if (!S && !$('#login').hidden) load().catch(() => {}); // back from signing in on another tab
 });
 
 // ---------- load + render ----------
@@ -143,13 +136,12 @@ async function load() {
   const seq = ++loadSeq;
   const [st, me] = await Promise.all([api('/api/state'), api('/api/me')]);
   if (seq !== loadSeq) return; // a newer load started meanwhile (two quick taps); let that one draw
-  keepSignedIn = me.keep;
+  signedInAs = me.email;
   S = st;
   hideDoomed();
   document.body.className = 'in';
   $('#login').hidden = true; $('#app').hidden = false;
   render();
-  bumpIdle();
 }
 function render() { renderHome(); renderWeek(); renderSessions(); renderInsights(); renderSettings(); }
 const sessionById = (id) => S.sessions.find((s) => s.id === id);
@@ -662,50 +654,25 @@ function renderSettings() {
       <div class="add-row"><input type="text" id="therapist" maxlength="80" value="${esc(S.settings.therapist)}" placeholder="Name" aria-label="Therapist name"><button class="btn" id="saveTherapist">Save</button></div></div>
     <div class="card"><h3>Sessions</h3><p class="muted small">Repeat adds your next session for you, counting from your latest session's date. Delete one to skip that week.</p>
       <div class="seg" role="radiogroup" aria-label="Sessions repeat">${[[0, 'Off'], [7, 'Weekly'], [14, 'Every 2 weeks']].map(([v, l]) => `<label><input type="radio" name="repeat" value="${v}" ${S.settings.repeat_every === v ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
-    <div class="card" id="pkCard"><h3>Fingerprint unlock</h3>
-      <p class="muted small">Sign in with your fingerprint or screen lock instead of typing your password. Set it up on each device. "Sign out everywhere" doesn't remove these, so if you lose a device, remove it here.</p>
-      ${S.passkeys.length ? `<ul class="list" id="pkList">${S.passkeys.map((k) => `<li data-pk="${esc(k.id)}"><div class="body"><div class="txt">${esc(k.name)}</div><div class="meta">Added ${esc(fmtStamp(k.created_at))}${k.last_used ? ' · last used ' + esc(fmtStamp(k.last_used)) : ''}</div></div><button class="icon-btn" data-act="pkdel">Remove</button></li>`).join('')}</ul>` : ''}
-      <div id="pkAdd">${PK ? '<button class="btn" id="pkStart">Set up on this device</button>' : '<p class="muted small">This browser can\'t do fingerprint sign-in.</p>'}</div></div>
     <div class="card"><h3>Appearance</h3>
       <div class="seg" role="radiogroup" aria-label="Theme">${[['auto', 'Match phone'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) => `<label><input type="radio" name="theme" value="${v}" ${theme === v ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
-    <div class="card"><h3>This device</h3>
-      <label class="check"><input type="checkbox" id="keepToggle" ${keepSignedIn ? 'checked' : ''}> Keep me signed in on this device</label>
-      <p class="muted small">On: stays signed in up to 30 days (signs out after 14 days unused). Off: signs out after 30 minutes of inactivity.</p>
-      <div class="row"><button class="btn" id="lock2">Lock now</button><button class="btn danger" id="logoutAll">Sign out everywhere</button></div></div>
+    <div class="card"><h3>Sign-in</h3>
+      <p class="muted small">${signedInAs ? `Signed in as <b>${esc(signedInAs)}</b> through Cloudflare Access.` : 'Signed in through Cloudflare Access.'} How long you stay signed in, and who is allowed in, are set in Cloudflare Zero Trust (Access, Applications). To sign out every device, revoke sessions there.</p>
+      <div class="row"><button class="btn" id="lock2">Sign out</button></div></div>
     <div class="card"><h3>Backup</h3><p class="muted small">Download everything (notes, sessions, takeaways, homework, summaries, check-ins) as a JSON file. Keep it somewhere private.</p>
       <div class="row"><a class="btn" id="exportBtn" href="/api/export" download>Download my data</a><label class="btn" for="restoreFile">Restore from a backup</label><input type="file" id="restoreFile" accept="application/json,.json" hidden></div>
       <p class="muted small">Restoring only adds back what's missing. Nothing already in the app is changed or removed.</p></div>
-    <div class="card"><h3>Privacy</h3><p class="muted small">Only you can sign in. Notes are stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Check-ins and insights are never sent to the AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else.</p></div>
+    <div class="card"><h3>Privacy</h3><p class="muted small">Only the email addresses allowed in Cloudflare Access can sign in. Notes are stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Check-ins and insights are never sent to the AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else.</p></div>
   </div>`;
   $('#saveTherapist').addEventListener('click', async () => { try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { toast(e.message); } });
   $$('input[name=theme]').forEach((r) => r.addEventListener('change', () => {
     try { if (r.value === 'auto') localStorage.removeItem('notes-theme'); else localStorage.setItem('notes-theme', r.value); } catch {}
     if (r.value === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = r.value;
   }));
-  $('#keepToggle').addEventListener('change', async (e) => {
-    try { const r = await api('/api/session/keep', { method: 'POST', body: { keep: e.target.checked } }); keepSignedIn = r.keep; bumpIdle(); toast(r.keep ? 'This device will stay signed in.' : 'Back to the 30-minute auto-lock.'); } catch (err) { toast(err.message); }
-  });
-  $('#lock2').addEventListener('click', () => lock());
+  $('#lock2').addEventListener('click', () => signOut());
   $$('input[name=repeat]').forEach((r) => r.addEventListener('change', async () => {
     try { await api('/api/settings', { method: 'PUT', body: { repeat_every: +r.value } }); await load(); toast(+r.value ? 'Sessions repeat. The next one is added for you.' : 'Sessions no longer repeat.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
   }));
-  $$('[data-act=pkdel]').forEach((b) => b.addEventListener('click', async () => {
-    if (!confirm('Remove fingerprint sign-in for this device?')) return;
-    try { await api('/api/passkeys/' + b.closest('[data-pk]').dataset.pk, { method: 'DELETE' }); await load(); toast('Removed.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
-  }));
-  if ($('#pkStart')) $('#pkStart').addEventListener('click', () => {
-    $('#pkAdd').innerHTML = `<label class="field"><span>Your password, to confirm it's you</span><input type="password" id="pkPw" autocomplete="current-password" maxlength="1024"></label>
-      <div class="row"><button class="btn primary" id="pkGo">Set up fingerprint</button><button class="btn ghost" id="pkCancel">Cancel</button></div><p class="err" id="pkErr" role="alert"></p>`;
-    $('#pkPw').focus();
-    $('#pkCancel').addEventListener('click', renderSettings);
-    const go = async () => {
-      $('#pkErr').textContent = ''; $('#pkGo').disabled = true;
-      try { await addPasskey($('#pkPw').value); toast('Fingerprint sign-in is set up on this device.'); await load(); }
-      catch (e) { const el = $('#pkErr'); if (el && e.message !== 'signed out') { el.textContent = e.message; $('#pkGo').disabled = false; } }
-    };
-    $('#pkGo').addEventListener('click', go);
-    $('#pkPw').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-  });
   $('#restoreFile').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
@@ -720,12 +687,6 @@ function renderSettings() {
       toast(`${parts.length ? 'Added back ' + parts.join(', ') : 'Nothing was missing'}.${r.alreadyHere ? ` ${r.alreadyHere} already here.` : ''}${r.skippedBad ? ` ${r.skippedBad} unreadable skipped.` : ''}`);
     } catch (err) { if (err.message !== 'signed out') toast(err.message); }
   });
-  $('#logoutAll').addEventListener('click', async () => {
-    if (!confirm('Sign out on every device, including this one?')) return;
-    await flushAll().catch(() => {});
-    try { await api('/api/logout-all', { method: 'POST' }); } catch {}
-    showLogin('Signed out everywhere.');
-  });
 }
 
 // ---------- toast ----------
@@ -737,7 +698,7 @@ function toast(msg, action) {
 }
 
 // ---------- delete with undo ----------
-// A delete waits a few seconds so it can be undone; until then it is only hidden here. Locking or leaving the app
+// A delete waits a few seconds so it can be undone; until then it is only hidden here. Signing out or leaving the app
 // sends it right away. If the app is signed out first, it was never deleted and shows up again.
 const UNDO_MS = 6000;
 const doomed = new Map(); // 'note:3' -> { timer, commit }
@@ -826,52 +787,6 @@ function openSearch() {
 }
 function closeSearch() { $('#search').hidden = true; $('#search').innerHTML = ''; if ($('#prep').hidden) document.body.style.overflow = ''; }
 $('#searchBtn').addEventListener('click', async () => { await flushAll(); openSearch(); });
-
-// ---------- passkeys (fingerprint / screen lock) ----------
-const PK = typeof PublicKeyCredential !== 'undefined' && !!navigator.credentials;
-const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-const unb64u = (s) => { const t = s.replace(/-/g, '+').replace(/_/g, '/'); return Uint8Array.from(atob(t + '='.repeat((4 - (t.length % 4)) % 4)), (c) => c.charCodeAt(0)); };
-const pkError = (e) => (e.name === 'NotAllowedError' ? 'Fingerprint sign-in was cancelled.' : e.name === 'InvalidStateError' ? 'This device is already set up.' : e.message);
-async function showPasskeyButton() {
-  $('#pkBox').hidden = true;
-  if (!PK) return;
-  try { $('#pkBox').hidden = !(await api('/api/passkey/available')).available; } catch {}
-}
-function deviceName() {
-  const ua = navigator.userAgent;
-  return /Android/.test(ua) ? 'Android phone' : /iPhone|iPad/.test(ua) ? 'iPhone or iPad' : /Windows/.test(ua) ? 'Windows computer' : /Mac/.test(ua) ? 'Mac' : /Linux|CrOS/.test(ua) ? 'Linux computer' : 'This device';
-}
-async function addPasskey(password) {
-  const o = await api('/api/passkey/register-options', { method: 'POST', body: { password } });
-  let cred;
-  try {
-    cred = await navigator.credentials.create({ publicKey: {
-      challenge: unb64u(o.challenge), rp: { id: o.rpId, name: 'Notes' },
-      user: { id: unb64u(o.userId), name: 'David', displayName: 'David' },
-      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
-      authenticatorSelection: { userVerification: 'required', residentKey: 'preferred' },
-      excludeCredentials: o.exclude.map((id) => ({ type: 'public-key', id: unb64u(id) })),
-      attestation: 'none', timeout: 60000,
-    } });
-  } catch (e) { throw new Error(pkError(e)); }
-  const r = cred.response, pub = r.getPublicKey ? r.getPublicKey() : null;
-  if (!pub) throw new Error("This browser can't set up fingerprint sign-in.");
-  await api('/api/passkey/register', { method: 'POST', body: { id: cred.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.getAuthenticatorData()), publicKey: b64u(pub), alg: r.getPublicKeyAlgorithm(), name: deviceName() } });
-}
-$('#pkLogin').addEventListener('click', async () => {
-  $('#loginErr').textContent = ''; $('#pkLogin').disabled = true;
-  try {
-    const o = await api('/api/passkey/login-options', { method: 'POST' });
-    let cred;
-    try { cred = await navigator.credentials.get({ publicKey: { challenge: unb64u(o.challenge), rpId: o.rpId, allowCredentials: o.allow.map((id) => ({ type: 'public-key', id: unb64u(id) })), userVerification: 'required', timeout: 60000 } }); }
-    catch (e) { throw new Error(pkError(e) + ' Try again or use your password.'); }
-    const r = cred.response;
-    const res = await api('/api/passkey/login', { method: 'POST', body: { id: cred.id, clientDataJSON: b64u(r.clientDataJSON), authenticatorData: b64u(r.authenticatorData), signature: b64u(r.signature), keep: $('#keep').checked } });
-    keepSignedIn = res.keep;
-    await load();
-  } catch (e) { $('#loginErr').textContent = e.message; }
-  finally { $('#pkLogin').disabled = false; }
-});
 
 // ---------- boot ----------
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});

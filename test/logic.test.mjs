@@ -1,7 +1,7 @@
 // Unit tests for the pure logic: carry-over, prep sheet, privacy in the AI prompt, sessions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, sessionValid, SYSTEM_PROMPT, IDLE_MS, KEEP_IDLE_MS, ABS_MS, streakInfo, moodByDay, beforeAfter, topWords, insights, moodSince, ipKey, cleanTags, tagInsights, nextRepeatDate, cleanBackup } from '../src/logic.js';
+import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, SYSTEM_PROMPT, streakInfo, moodByDay, beforeAfter, topWords, insights, moodSince, cleanTags, tagInsights, nextRepeatDate, cleanBackup } from '../src/logic.js';
 
 // Chicago noon on a day, as epoch ms (CDT/CST handled by picking UTC 17:00/18:00, both still that day)
 const at = (day, hh = 12) => Date.parse(`${day}T${String(hh + 5).padStart(2, '0')}:00:00Z`);
@@ -124,16 +124,6 @@ test('free-allocation errors are recognised', () => {
   assert.ok(!isQuotaError(''));
 });
 
-test('auth session expiry: 30 min idle, 14 days kept, 30-day cap', () => {
-  const now = Date.parse('2026-10-25T12:00:00Z');
-  assert.ok(sessionValid({ created_at: now - 1e3, last_seen: now - IDLE_MS + 1e3, keep: 0 }, now));
-  assert.ok(!sessionValid({ created_at: now - 1e3, last_seen: now - IDLE_MS - 1e3, keep: 0 }, now));
-  assert.ok(sessionValid({ created_at: now - 5 * 864e5, last_seen: now - 5 * 864e5, keep: 1 }, now));
-  assert.ok(!sessionValid({ created_at: now - 15 * 864e5, last_seen: now - KEEP_IDLE_MS - 1e3, keep: 1 }, now));
-  assert.ok(!sessionValid({ created_at: now - ABS_MS - 1e3, last_seen: now, keep: 1 }, now));
-  assert.ok(!sessionValid(null, now));
-});
-
 // ---------- mood check-ins, streaks, insights ----------
 const mood = (id, day, score, o = {}) => ({ id, day, score, note: '', private: 0, session_id: null, phase: null, created_at: at(day) + id, ...o });
 
@@ -213,16 +203,6 @@ test('prep sheet mood: private check-ins and their notes never appear', () => {
 test('AI prompt never includes mood check-ins', () => {
   const p = buildSummaryPrompt({ session: ses(1, '2026-10-20', { discussed: 'TEST talk' }), items: [], notes: [], moods: [mood(1, '2026-10-20', 1, { note: 'TEST osprey', session_id: 1, phase: 'before' })] });
   assert.ok(!JSON.stringify(p.messages).includes('osprey'));
-});
-
-test('sign-in rate limit key: IPv6 grouped by /64 even when compressed, IPv4 as is', () => {
-  assert.equal(ipKey('2001:db8::5:1'), ipKey('2001:db8::6:1')); // same /64, different spelling after "::"
-  assert.equal(ipKey('2001:db8::5:1'), '2001:db8:0:0::/64');
-  assert.equal(ipKey('2001:0DB8:1:2:aaaa::1'), '2001:db8:1:2::/64');
-  assert.notEqual(ipKey('2001:db8:1:2::1'), ipKey('2001:db8:1:3::1'));
-  assert.equal(ipKey('::1'), '0:0:0:0::/64');
-  assert.equal(ipKey('203.0.113.9'), '203.0.113.9');
-  assert.equal(ipKey(null), 'unknown');
 });
 
 test('AI prompt ignores a malformed exclude list instead of throwing', () => {

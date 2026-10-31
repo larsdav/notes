@@ -9,9 +9,11 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return; // network only
+  if (url.pathname.startsWith('/cdn-cgi/')) return; // Cloudflare Access sign-in / sign-out pages: never cached
   const key = e.request.mode === 'navigate' ? '/' : url.pathname;
   if (!STATIC.includes(key)) return;
-  // network first (always fresh); cached copy only when offline
+  // network first (always fresh); cached copy only when offline. When the Access sign-in has run out, the page comes
+  // back as a redirect to the sign-in page: not ok, so it is passed through and never cached.
   e.respondWith(fetch(e.request).then((res) => {
     if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(key, copy)); }
     return res;
