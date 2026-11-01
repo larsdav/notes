@@ -76,6 +76,14 @@ test('prep sheet: starred first, open next, open homework, private items hidden 
   assert.ok(!all.includes('TEST note 3') && !all.includes('TEST note 4') && !all.includes('TEST homework 3'), 'no private text anywhere in the prep payload');
 });
 
+test("prep sheet: the next session's own text (private or not) is not in the payload", () => {
+  const sessions = [ses(1, '2026-10-20', { discussed: 'TEST' }), ses(2, '2026-10-27', { discussed: 'TEST PRIVATE walrus', discussed_private: 1, summary: 'TEST summary narwhal' })];
+  const p = prepSheet([], sessions, [], '2026-10-25');
+  assert.deepEqual(p.next, { id: 2, date: '2026-10-27' });
+  assert.ok(!/walrus|narwhal/.test(JSON.stringify(p)));
+  assert.equal(prepSheet([], [], [], '2026-10-25').next, null);
+});
+
 test('AI prompt: private and excluded content never reaches the model', () => {
   const s = ses(7, '2026-10-20', { discussed: 'TEST We talked about communication around chores.' });
   const items = [

@@ -69,11 +69,11 @@ export function prepSheet(notes, sessions, items, today, therapist = '', moods =
   const shown = open.filter((n) => !n.private).sort(byStarThenAge);
   const hw = items.filter((i) => i.kind === 'homework' && !i.done);
   const dateOf = new Map(sessions.map((s) => [s.id, s.date]));
-  const last = lastHeld(sessions, items, today);
+  const last = lastHeld(sessions, items, today), next = nextSession(sessions, items, today);
   const mood = moodSince(moods, last ? last.date : addDays(today, -7), today);
   return {
     today, therapist, mood: { ...mood, since: last ? last.date : null },
-    next: nextSession(sessions, items, today),
+    next: next ? { id: next.id, date: next.date } : null, // not the whole row: its text may be private
     lastSession: last ? { id: last.id, date: last.date } : null,
     starred: shown.filter((n) => n.starred).map(pubNote),
     open: shown.filter((n) => !n.starred).map(pubNote),
