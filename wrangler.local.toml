@@ -6,14 +6,15 @@ compatibility_date = "2026-05-01"
 workers_dev = true
 preview_urls = false
 
-# Workers Logs on (every request and console output, kept by Cloudflare): Workers & Pages -> weekly-notes -> Logs.
+# Workers Logs: errors and one line per failed request only. Per-request logs are off: they would keep every request's
+# headers, including the Access sign-in cookie. Workers & Pages -> weekly-notes -> Logs.
 [observability]
 enabled = true
 head_sampling_rate = 1
 
 [observability.logs]
 enabled = true
-invocation_logs = true
+invocation_logs = false
 
 [[d1_databases]]
 binding = "DB"

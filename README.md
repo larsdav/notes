@@ -105,8 +105,10 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   - `no-store` on all API responses
   - `Referrer-Policy: no-referrer`
   - HSTS
-- **Logs:** Workers Logs are on (Workers & Pages → weekly-notes → Logs): each request's method, path, status and any
-  error messages are kept by Cloudflare. Note text isn't logged.
+- **Logs:** Workers Logs keep errors and one line per failed request (method, path, status) only (Workers & Pages →
+  weekly-notes → Logs). No headers, query text or note content: the Worker only prints "ai error", error names and
+  those lines. Per-request logs (`invocation_logs`) are off on purpose, since they would keep every request's headers,
+  including the Access sign-in cookie.
 - **AI privacy:** private notes and items, private "what we discussed" text and anything unchecked are removed
   on the server before the prompt is built. The prompt tells the model to use only facts from the notes, never
   diagnose, and only ask for support if the notes do. Mood check-ins are never part of the prompt.

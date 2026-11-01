@@ -388,7 +388,12 @@ export default {
         if (url.pathname.startsWith('/api/')) return withSec(json({ error: who.error }, who.status));
         return withSec(new Response(who.status === 503 ? 'Sign-in is not configured yet.' : 'Please sign in through Cloudflare Access.', { status: who.status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } }));
       }
-      if (url.pathname.startsWith('/api/')) return withSec(await api(request, env, url, who.user));
+      if (url.pathname.startsWith('/api/')) {
+        const res = await api(request, env, url, who.user);
+        // one line per failed request for Workers Logs: no headers, query text or note content
+        if (res.status >= 400) console.warn(JSON.stringify({ event: 'request_failed', method: request.method, path: url.pathname, status: res.status }));
+        return withSec(res);
+      }
       if (request.method !== 'GET' && request.method !== 'HEAD') return withSec(new Response('Method not allowed', { status: 405 }));
       const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
       const res = serveAsset(name, request);
