@@ -384,6 +384,14 @@ let draftText = '';
   await p.waitForFunction(() => document.querySelectorAll('#versionList [data-ver]').length === 2);
   ok(/TEST summary now/.test(await p.textContent('#versionList')), 'features: "Use this" restores a version and keeps the replaced one');
 
+  // "Keep private" on what we discussed that can't be saved (offline) doesn't stay ticked
+  await p.route('**/api/sessions/900001', (r) => (r.request().method() === 'PUT' ? r.abort('internetdisconnected') : r.continue()));
+  await p.check('#discPrivate');
+  await p.waitForFunction(() => /Couldn't reach the server/.test(document.querySelector('#toast').textContent));
+  ok(!(await p.isChecked('#discPrivate')) && !(await state()).sessions.find((s) => s.id === 900001).discussed_private, 'features: "Keep private" that was not saved is shown unticked');
+  await p.unroute('**/api/sessions/900001');
+  for (let i = errors.length; i--;) if (/ERR_INTERNET_DISCONNECTED/.test(errors[i])) errors.splice(i, 1); // the failure caused above
+
   // signed out mid-typing: the text is saved after signing back in
   await p.fill('#discussed', 'TEST restored walrus talk, and more');
   await p.waitForFunction(() => document.querySelector('#discStatus').textContent === 'Saved', null, { timeout: 8000 });

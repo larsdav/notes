@@ -454,7 +454,7 @@ function renderSession(el, s) {
   const disc = autosaver(async (v) => { await putS({ discussed: v }); const x = S && sessionById(sid); if (x) x.discussed = v; }, $('#discStatus'));
   $('#discussed').addEventListener('input', (e) => disc.push(e.target.value));
   $('#discussed').addEventListener('blur', async () => { await disc.flush(); });
-  $('#discPrivate').addEventListener('change', async (e) => { await disc.flush(); try { await putS({ discussed_private: e.target.checked }); await load(); } catch (err) { toast(err.message); } });
+  $('#discPrivate').addEventListener('change', async (e) => { await disc.flush(); try { await putS({ discussed_private: e.target.checked }); await load(); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); } }); // not saved: don't show it as private
   const addItem = async (kind, input) => {
     const text = input.value.trim(); if (!text) { input.focus(); return; }
     try { await api(`/api/sessions/${sid}/items`, { method: 'POST', body: { kind, text } }); await load(); const again = $(kind === 'homework' ? '#hwNew' : '#tkNew'); if (again) again.focus(); } catch (e) { toast(e.message); }
