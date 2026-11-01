@@ -85,6 +85,12 @@ const idOf = (v) => (Number.isSafeInteger(Number(v)) && Number(v) > 0 ? Number(v
 const str = (v, max) => (typeof v === 'string' ? v.replace(/\r/g, '').slice(0, max) : null);
 const bit = (v) => (v ? 1 : 0);
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+// An edit writes only the columns it changes (`ch`), never the whole row it read: an autosave and a quick toggle
+// (star, private, covered) can arrive together, and rewriting the full row would put back the other's old value.
+const updateRow = (env, table, id, ch) => {
+  const cols = Object.keys(ch);
+  return cols.length ? env.DB.prepare(`UPDATE ${table} SET ${cols.map((c) => c + ' = ?').join(', ')} WHERE id = ?`).bind(...cols.map((c) => ch[c]), id) : null;
+};
 // The limits keep the app's responses small (the newest rows win); the backup (all = true) never leaves rows out.
 async function loadAll(env, all = false) {
   const lim = (n) => (all ? '' : ` LIMIT ${n}`);
@@ -257,19 +263,19 @@ async function api(request, env, url, user) {
     if (!n) return json({ error: 'Not found' }, 404);
     if (m === 'DELETE') { await env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run(); return json({ ok: true }); }
     if (m === 'PUT') {
-      const u = { text: n.text, starred: n.starred, private: n.private, covered_at: n.covered_at, covered_session_id: n.covered_session_id };
-      if (has(body, 'text')) { const t = (str(body.text, LIM.note) || '').trim(); if (!t) return json({ error: "A note can't be empty. Delete it instead." }, 400); u.text = t; }
-      if (has(body, 'starred')) u.starred = bit(body.starred);
-      if (has(body, 'private')) u.private = bit(body.private);
+      const ch = {};
+      if (has(body, 'text')) { const t = (str(body.text, LIM.note) || '').trim(); if (!t) return json({ error: "A note can't be empty. Delete it instead." }, 400); ch.text = t; }
+      if (has(body, 'starred')) ch.starred = bit(body.starred);
+      if (has(body, 'private')) ch.private = bit(body.private);
       if (has(body, 'covered')) {
         if (body.covered) {
           const sid = body.session_id == null ? null : idOf(body.session_id);
           if (sid != null && (Number.isNaN(sid) || !(await env.DB.prepare('SELECT id FROM therapy_sessions WHERE id = ?').bind(sid).first()))) return json({ error: 'Unknown session.' }, 400);
-          u.covered_at = n.covered_at || now; u.covered_session_id = sid ?? n.covered_session_id;
-        } else { u.covered_at = null; u.covered_session_id = null; }
+          ch.covered_at = n.covered_at || now; ch.covered_session_id = sid ?? n.covered_session_id;
+        } else { ch.covered_at = null; ch.covered_session_id = null; }
       }
-      await env.DB.prepare('UPDATE notes SET text = ?, starred = ?, private = ?, covered_at = ?, covered_session_id = ?, updated_at = ? WHERE id = ?')
-        .bind(u.text, u.starred, u.private, u.covered_at, u.covered_session_id, now, id).run();
+      await updateRow(env, 'notes', id, { ...ch, updated_at: now }).run();
+      const u = { text: n.text, starred: n.starred, private: n.private, covered_at: n.covered_at, covered_session_id: n.covered_session_id, ...ch };
       return json({ ok: true, note: { id, ...u, updated_at: now } });
     }
   }
@@ -304,15 +310,13 @@ async function api(request, env, url, user) {
     if (!mo) return json({ error: 'Not found' }, 404);
     if (m === 'DELETE') { await env.DB.batch([env.DB.prepare('DELETE FROM mood_tags WHERE mood_id = ?').bind(id), env.DB.prepare('DELETE FROM mood_checkins WHERE id = ?').bind(id)]); return json({ ok: true }); }
     if (m === 'PUT') {
-      const u = { score: mo.score, note: mo.note, private: mo.private };
-      if (has(body, 'score')) { const sc = Number(body.score); if (!Number.isInteger(sc) || sc < 1 || sc > 5) return json({ error: 'Pick a mood from 1 to 5.' }, 400); u.score = sc; }
-      if (has(body, 'note')) u.note = (str(body.note, LIM.mood) || '').replace(/\s+/g, ' ').trim();
-      if (has(body, 'private')) u.private = bit(body.private);
-      await env.DB.batch([
-        env.DB.prepare('UPDATE mood_checkins SET score = ?, note = ?, private = ? WHERE id = ?').bind(u.score, u.note, u.private, id),
-        ...(has(body, 'tags') ? tagRows(id, cleanTags(body.tags)) : []),
-      ]);
-      return json({ ok: true, mood: { ...mo, ...u, ...(has(body, 'tags') ? { tags: cleanTags(body.tags) } : {}) } });
+      const ch = {};
+      if (has(body, 'score')) { const sc = Number(body.score); if (!Number.isInteger(sc) || sc < 1 || sc > 5) return json({ error: 'Pick a mood from 1 to 5.' }, 400); ch.score = sc; }
+      if (has(body, 'note')) ch.note = (str(body.note, LIM.mood) || '').replace(/\s+/g, ' ').trim();
+      if (has(body, 'private')) ch.private = bit(body.private);
+      const stmts = [updateRow(env, 'mood_checkins', id, ch), ...(has(body, 'tags') ? tagRows(id, cleanTags(body.tags)) : [])].filter(Boolean);
+      if (stmts.length) await env.DB.batch(stmts);
+      return json({ ok: true, mood: { ...mo, ...ch, ...(has(body, 'tags') ? { tags: cleanTags(body.tags) } : {}) } });
     }
   }
 
@@ -347,13 +351,13 @@ async function api(request, env, url, user) {
       return json({ ok: true, id: r.id }, 201);
     }
     if (!sm[2] && m === 'PUT') {
-      const u = { date: ses.date, discussed: ses.discussed, discussed_private: ses.discussed_private, summary: ses.summary, summary_tone: ses.summary_tone, summary_at: ses.summary_at };
-      if (has(body, 'date')) { if (!validDay(body.date)) return json({ error: 'Pick a valid date.' }, 400); u.date = body.date; }
-      if (has(body, 'discussed')) u.discussed = str(body.discussed, LIM.discussed) ?? u.discussed;
-      if (has(body, 'discussed_private')) u.discussed_private = bit(body.discussed_private);
-      if (has(body, 'summary')) { u.summary = str(body.summary, LIM.summary) ?? u.summary; u.summary_at = now; if (typeof body.summary_tone === 'string' && Object.hasOwn(TONES, body.summary_tone)) u.summary_tone = body.summary_tone; }
-      await env.DB.prepare('UPDATE therapy_sessions SET date = ?, discussed = ?, discussed_private = ?, summary = ?, summary_tone = ?, summary_at = ?, updated_at = ? WHERE id = ?')
-        .bind(u.date, u.discussed, u.discussed_private, u.summary, u.summary_tone, u.summary_at, now, id).run();
+      const ch = {};
+      if (has(body, 'date')) { if (!validDay(body.date)) return json({ error: 'Pick a valid date.' }, 400); ch.date = body.date; }
+      if (has(body, 'discussed')) { const t = str(body.discussed, LIM.discussed); if (t != null) ch.discussed = t; }
+      if (has(body, 'discussed_private')) ch.discussed_private = bit(body.discussed_private);
+      if (has(body, 'summary')) { const t = str(body.summary, LIM.summary); if (t != null) ch.summary = t; ch.summary_at = now; if (typeof body.summary_tone === 'string' && Object.hasOwn(TONES, body.summary_tone)) ch.summary_tone = body.summary_tone; }
+      await updateRow(env, 'therapy_sessions', id, { ...ch, updated_at: now }).run();
+      const u = { date: ses.date, discussed: ses.discussed, discussed_private: ses.discussed_private, summary: ses.summary, summary_tone: ses.summary_tone, summary_at: ses.summary_at, ...ch };
       return json({ ok: true, session: { id, ...u, updated_at: now } });
     }
     if (!sm[2] && m === 'DELETE') {
@@ -374,12 +378,13 @@ async function api(request, env, url, user) {
     if (!it) return json({ error: 'Not found' }, 404);
     if (m === 'DELETE') { await env.DB.prepare('DELETE FROM items WHERE id = ?').bind(id).run(); return json({ ok: true }); }
     if (m === 'PUT') {
-      const u = { text: it.text, private: it.private, done: it.done, done_at: it.done_at };
-      if (has(body, 'text')) { const t = (str(body.text, LIM.item) || '').trim(); if (!t) return json({ error: "This can't be empty. Delete it instead." }, 400); u.text = t; }
-      if (has(body, 'private')) u.private = bit(body.private);
-      if (has(body, 'done')) { u.done = bit(body.done); u.done_at = u.done ? (it.done_at || now) : null; }
-      await env.DB.prepare('UPDATE items SET text = ?, private = ?, done = ?, done_at = ? WHERE id = ?').bind(u.text, u.private, u.done, u.done_at, id).run();
-      return json({ ok: true, item: { id, ...u } });
+      const ch = {};
+      if (has(body, 'text')) { const t = (str(body.text, LIM.item) || '').trim(); if (!t) return json({ error: "This can't be empty. Delete it instead." }, 400); ch.text = t; }
+      if (has(body, 'private')) ch.private = bit(body.private);
+      if (has(body, 'done')) { ch.done = bit(body.done); ch.done_at = ch.done ? (it.done_at || now) : null; }
+      const upd = updateRow(env, 'items', id, ch);
+      if (upd) await upd.run();
+      return json({ ok: true, item: { id, text: it.text, private: it.private, done: it.done, done_at: it.done_at, ...ch } });
     }
   }
   return json({ error: 'Not found' }, 404);

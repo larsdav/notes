@@ -86,6 +86,20 @@ if (phase === 'main') {
   const n3 = await req('/api/notes', { method: 'POST', auth: c, body: { text: 'TEST sleep schedule' } });
   ok(n1.status === 201 && n2.status === 201 && n3.status === 201, 'create 3 notes (one private)');
   ok((await req('/api/notes/' + n3.data.id, { method: 'PUT', auth: c, body: { text: 'TEST sleep schedule (edited)' } })).data.note.text === 'TEST sleep schedule (edited)', 'edit a note');
+  // an autosave and a quick toggle sent together must not undo each other (each edit writes only what it changes)
+  const rn = (await req('/api/notes', { method: 'POST', auth: c, body: { text: 'TEST race' } })).data.id;
+  const rs = (await req('/api/sessions', { method: 'POST', auth: c, body: { date: st0.data.today } })).data.id;
+  const lost = [];
+  for (let i = 0; i < 30; i++) {
+    const priv = i % 2 === 0;
+    await Promise.all([req('/api/notes/' + rn, { method: 'PUT', auth: c, body: { private: priv } }), req('/api/notes/' + rn, { method: 'PUT', auth: c, body: { text: 'TEST race ' + i } }),
+      req('/api/sessions/' + rs, { method: 'PUT', auth: c, body: { discussed: 'TEST talk ' + i } }), req('/api/sessions/' + rs, { method: 'PUT', auth: c, body: { discussed_private: priv } }), req('/api/sessions/' + rs, { method: 'PUT', auth: c, body: { summary: 'TEST sum ' + i } })]);
+    const sr = (await req('/api/state', { auth: c })).data, xn = sr.notes.find((n) => n.id === rn), xs = sr.sessions.find((s) => s.id === rs);
+    if (xn.private !== +priv || xn.text !== 'TEST race ' + i || xs.discussed !== 'TEST talk ' + i || xs.discussed_private !== +priv || xs.summary !== 'TEST sum ' + i) lost.push(i);
+  }
+  ok(!lost.length, 'edits sent at the same time all stick (a text autosave never undoes "private")', lost.join());
+  await req('/api/notes/' + rn, { method: 'DELETE', auth: c });
+  await req('/api/sessions/' + rs, { method: 'DELETE', auth: c });
   const prep = await req('/api/prep', { auth: c });
   ok(prep.status === 200 && prep.data.starred.some((n) => n.id === n1.data.id) && prep.data.open.some((n) => n.id === n3.data.id), 'prep sheet lists starred + open notes');
   ok(!prep.text.includes('okapi') && prep.data.hiddenPrivate === 1, 'prep sheet excludes the private note (and counts it)');
