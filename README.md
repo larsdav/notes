@@ -105,6 +105,8 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   - `no-store` on all API responses
   - `Referrer-Policy: no-referrer`
   - HSTS
+- **Logs:** Workers Logs are on (Workers & Pages → weekly-notes → Logs): each request's method, path, status and any
+  error messages are kept by Cloudflare. Note text isn't logged.
 - **AI privacy:** private notes and items, private "what we discussed" text and anything unchecked are removed
   on the server before the prompt is built. The prompt tells the model to use only facts from the notes, never
   diagnose, and only ask for support if the notes do. Mood check-ins are never part of the prompt.
@@ -157,7 +159,7 @@ To sign out every device, revoke the sessions in Zero Trust (Access, Application
 
 **Every push to `main` deploys.** The Worker is connected to this repo through Cloudflare Workers Builds, which runs
 `npm run build` and then `npx wrangler deploy` with `wrangler.toml` (D1, Workers AI, the `ACCESS_*` variables, logs
-off). Secrets on the Worker are kept. So `wrangler.toml` must always be the complete production config, and
+on). Secrets on the Worker are kept. So `wrangler.toml` must always be the complete production config, and
 anything pushed to `main` goes live within a few minutes.
 
 Schema changes are not part of a deploy: run `npx wrangler d1 execute weekly-notes --remote --file schema.sql`

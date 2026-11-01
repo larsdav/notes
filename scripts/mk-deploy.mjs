@@ -21,7 +21,7 @@ if (cmd === 'schema') {
   const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS'].map((k) => [k, process.env[k] || tomlVars[k]]).filter(([, v]) => v).map(([name, text]) => ({ type: 'plain_text', name, text }));
   for (const k of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS']) if (!vars.some((v) => v.name === k)) throw new Error(`missing ${k} in wrangler.toml [vars]`);
   console.log('access:', vars.map((v) => `${v.name}=${v.text.slice(0, 24)}`).join(' '));
-  const metadata = { main_module: 'worker.js', compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: false } };
+  const metadata = { main_module: 'worker.js', compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: true } } };
   writeFileSync(`${dir}/deploy.js`, `async () => {
 const script = ${JSON.stringify(script)};
 const metadata = ${JSON.stringify(metadata)};
