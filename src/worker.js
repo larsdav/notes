@@ -188,14 +188,21 @@ async function restore(env, body) {
     items: b.items.map((r) => P('INSERT OR IGNORE INTO items (id, session_id, kind, text, private, done, done_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', r.id, r.session_id, r.kind, r.text, r.private, r.done, r.done_at, r.created_at)),
     checkins: b.moods.map((r) => P('INSERT OR IGNORE INTO mood_checkins (id, day, score, note, private, session_id, phase, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', r.id, r.day, r.score, r.note, r.private, r.session_id, r.phase, r.created_at)),
     versions: b.versions.map((r) => P('INSERT OR IGNORE INTO summary_versions (id, session_id, text, tone, created_at) VALUES (?, ?, ?, ?, ?)', r.id, r.session_id, r.text, r.tone, r.created_at)),
-    tags: b.moods.flatMap((r) => r.tags.map((t) => P('INSERT OR IGNORE INTO mood_tags (mood_id, tag) VALUES (?, ?)', r.id, t))),
     settings: Object.entries(b.settings).map(([k, v]) => P('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', k, v)),
   };
   const added = {};
+  const insertedMoods = new Set(); // check-in ids this restore actually added
   for (const [k, stmts] of Object.entries(groups)) {
     added[k] = 0;
-    for (let i = 0; i < stmts.length; i += 100) for (const r of await env.DB.batch(stmts.slice(i, i + 100))) added[k] += r.meta.changes;
+    for (let i = 0; i < stmts.length; i += 100) {
+      const res = await env.DB.batch(stmts.slice(i, i + 100));
+      res.forEach((r, j) => { added[k] += r.meta.changes; if (k === 'checkins' && r.meta.changes) insertedMoods.add(b.moods[i + j].id); });
+    }
   }
+  // tags only for the check-ins added above: a check-in that was already here keeps its own tags (restore never changes rows)
+  const tagStmts = b.moods.filter((r) => insertedMoods.has(r.id)).flatMap((r) => r.tags.map((t) => P('INSERT OR IGNORE INTO mood_tags (mood_id, tag) VALUES (?, ?)', r.id, t)));
+  added.tags = 0;
+  for (let i = 0; i < tagStmts.length; i += 100) for (const r of await env.DB.batch(tagStmts.slice(i, i + 100))) added.tags += r.meta.changes;
   const rows = ['notes', 'sessions', 'items', 'checkins', 'versions'];
   const new_ = rows.reduce((t, k) => t + added[k], 0);
   return json({ ok: true, added, alreadyHere: rows.reduce((t, k) => t + groups[k].length, 0) - new_, skippedBad: b.bad });
