@@ -395,6 +395,22 @@ let draftText = '';
   await p.waitForSelector('#app:not([hidden]) #discussed');
   ok((await p.inputValue('#discussed')) === 'TEST typed after the session ended' && (await state()).sessions.find((s) => s.id === 900001).discussed === 'TEST typed after the session ended', 'features: after signing back in, the text is saved and the session is still open');
 
+  // signed out just as "Keep private" is ticked in the composer: the note is still added as private
+  await tab(p, 'week');
+  await p.fill('#compose', 'TEST composer heron');
+  await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });
+  await signOutAccess();
+  await p.check('#composePrivate');
+  await p.waitForSelector('#login:not([hidden])', { timeout: 8000 });
+  await signInAccess(); await p.click('#signInBtn');
+  await p.waitForSelector('#app:not([hidden])');
+  await tab(p, 'week');
+  await p.click('#composeAdd');
+  await p.waitForFunction(() => /Note added/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+  const heron = (await state()).notes.find((n) => n.text === 'TEST composer heron');
+  ok(heron && heron.private === 1, 'features: "Keep private" ticked while signed out still makes the note private', heron && heron.private);
+  await tab(p, 'sessions');
+
   // repeating sessions: with only today's written session left, weekly adds one a week out
   await p.evaluate(async () => { const st = await (await fetch('/api/state')).json(); for (const s of st.sessions) if (s.id !== 900001) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: '{}' }); });
   await tab(p, 'settings');

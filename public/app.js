@@ -94,7 +94,7 @@ function wipe(keep) {
   if (keep) return;
   openSessionId = null; editingNote = null; exclusions.clear(); drafts.clear(); homeMood = null;
   $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
-  composeId = null;
+  composeId = null; composeFlags = {};
 }
 function showLogin(msg, keep) {
   wipe(keep || savers.size > 0);
@@ -297,17 +297,24 @@ function bindNote(card) {
   }
 }
 
-// composer: autosaves as you type (creates the note on the first pause, then updates it; clearing the box deletes it)
-let composeId = null;
+// composer: autosaves as you type (creates the note on the first pause, then updates it; clearing the box deletes it).
+// A star / private change goes out with the text save, so one that couldn't be sent (signed out, offline) is sent
+// again with the next save instead of being lost while the box still shows it checked.
+let composeId = null, composeFlags = {}; // flags changed since the last save that got through
 const composeSaver = autosaver(async (text) => {
   text = text.trim();
   if (!text) { if (composeId != null) { await api('/api/notes/' + composeId, { method: 'DELETE' }); composeId = null; } return; }
+  const flags = { ...composeFlags };
   if (composeId == null) { const r = await api('/api/notes', { method: 'POST', body: { text, starred: $('#composeStar').checked, private: $('#composePrivate').checked } }); composeId = r.id; }
-  else await api('/api/notes/' + composeId, { method: 'PUT', body: { text } });
+  else await api('/api/notes/' + composeId, { method: 'PUT', body: { text, ...flags } });
+  for (const k of Object.keys(flags)) if (composeFlags[k] === flags[k]) delete composeFlags[k];
 }, $('#composeStatus'), 1200);
 $('#compose').addEventListener('input', () => composeSaver.push($('#compose').value));
 for (const [el, key] of [['#composeStar', 'starred'], ['#composePrivate', 'private']]) {
-  $(el).addEventListener('change', async () => { await composeSaver.flush(); if (composeId != null) api('/api/notes/' + composeId, { method: 'PUT', body: { [key]: $(el).checked } }).catch((e) => toast(e.message)); });
+  $(el).addEventListener('change', () => {
+    composeFlags[key] = $(el).checked;
+    if (composeId != null || $('#compose').value.trim()) { composeSaver.push($('#compose').value); composeSaver.flush(); } // else the first save sends it
+  });
 }
 $('#composeAdd').addEventListener('click', async () => {
   const text = $('#compose').value.trim();
@@ -319,7 +326,7 @@ $('#composeAdd').addEventListener('click', async () => {
   try {
     composeSaver.push($('#compose').value); await composeSaver.flush();
     if (composeId == null) throw new Error('Not saved. Please try again.');
-    composeId = null; $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
+    composeId = null; composeFlags = {}; $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
     toast('Note added.');
     await load();
   } catch (e) { if (e.message !== 'signed out') toast(e.message); } finally { $('#composeAdd').disabled = false; }
