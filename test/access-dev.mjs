@@ -6,7 +6,7 @@ import { webcrypto as wc } from 'node:crypto';
 import { readFileSync, existsSync } from 'node:fs';
 
 export const DEV_KEY_FILE = '/tmp/wn-dev-access.json';
-export const DEV = { team: 'notes-dev.cloudflareaccess.com', aud: 'notes-dev-aud', email: 'test@example.com', service: 'test-service.access' };
+export const DEV = { team: 'notes-dev.cloudflareaccess.com', aud: 'notes-dev-aud', mcpAud: 'notes-dev-mcp-aud', email: 'test@example.com', service: 'test-service.access' };
 const b64u = (b) => Buffer.from(b).toString('base64url');
 
 /** A new RS256 key pair: { kid, publicJwk, privateJwk, jwks }. */

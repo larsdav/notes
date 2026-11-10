@@ -8,7 +8,7 @@
     "icons": "python3 scripts/make-icons.py",
     "build": "node scripts/build.mjs && npm test",
     "dev": "node scripts/build.mjs && wrangler dev --config wrangler.local.toml",
-    "test": "node --test test/logic.test.mjs test/access.test.mjs",
+    "test": "node --test test/logic.test.mjs test/access.test.mjs test/mcp.test.mjs",
     "test:api": "node test/api.mjs",
     "test:ui": "node test/ui.mjs"
   },

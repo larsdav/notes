@@ -5,6 +5,7 @@
 //   BASE=<url> DRAFT=1 node test/api.mjs draft   (real AI drafts from fake notes)
 //   BASE=<local url> node test/api.mjs features  (tags, repeating sessions, restore, summary versions; LOCAL ONLY:
 //   restore writes rows with fixed ids 900001+, and repeat settings are changed)
+//   BASE=<local url> node test/api.mjs mcp       (the AI connection at /mcp: who gets in, the switch, privacy; LOCAL ONLY)
 import { writeFileSync, readFileSync } from 'node:fs';
 import { authHeaders, isLive, signToken, DEV, DEV_KEY_FILE } from './access-dev.mjs';
 const BASE = process.env.BASE.replace(/\/$/, '');
@@ -292,6 +293,76 @@ if (phase === 'features') {
   for (const bad of ['notes-backup-2026-11-10.json.x', 'x.json', '..%2Fx']) ok((await req('/api/backups/' + bad, { auth: c })).status === 404, 'other names are not found: ' + bad);
   ok(refused((await req('/api/backups')).status), 'signed out: no list');
   ok((await req('/api/backups', { method: 'POST', headers: { ...c, 'content-type': 'application/json' }, body: {} })).status === 403, 'saving a copy needs the app header (CSRF)');
+}
+
+// The AI connection (/mcp). LOCAL ONLY: it signs tokens for the AI connection's own Access audience with the dev key.
+if (phase === 'mcp') {
+  const k = JSON.parse(readFileSync(DEV_KEY_FILE, 'utf8'));
+  const tok = (claims) => signToken(k.privateJwk, k.kid, claims);
+  const ai = { 'cf-access-jwt-assertion': await tok({ aud: [DEV.mcpAud] }) };
+  const c = await authHeaders();
+  let n = 0;
+  const rpc = async (method, params, auth = ai, headers = {}) => {
+    const res = await fetch(BASE + '/mcp', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...auth, ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method, params }) });
+    const text = await res.text(); let data = null; try { data = JSON.parse(text); } catch {}
+    return { status: res.status, headers: res.headers, text, data };
+  };
+  const tool = async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); const res = r.data && r.data.result; let v = null; try { v = JSON.parse(res.content[0].text); } catch {} return { ...r, isError: res && res.isError, msg: res && res.content[0].text, v }; };
+  const setAi = (on) => req('/api/settings', { method: 'PUT', auth: c, body: { ai_connect: on } });
+
+  // who gets in: only a token for the AI connection's own audience, for an allowed person
+  ok((await rpc('ping', {}, {})).status === 401, 'no token -> 401');
+  ok((await rpc('ping', {}, c)).status === 401, "the app's own sign-in can't call /mcp (wrong audience)");
+  ok((await rpc('ping', {}, { 'cf-access-jwt-assertion': await tok({ aud: [DEV.mcpAud], email: 'someone@else.example' }) })).status === 401, 'another email -> 401');
+  ok((await rpc('ping', {}, { 'cf-access-jwt-assertion': await tok({ aud: [DEV.mcpAud], email: undefined, common_name: DEV.service }) })).status === 401, 'a service token -> 401 (people only)');
+  for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/export'], ['GET', '/']]) ok((await req(p, { method: m, auth: ai })).status === 401, `the AI's token can't open ${p}`);
+  ok((await req('/api/notes', { method: 'POST', auth: ai, body: { text: 'TEST nope' } })).status === 401, "the AI's token can't write through /api");
+  ok((await rpc('ping', {}, ai, { origin: 'https://evil.example' })).status === 403, 'a web page on another origin is blocked');
+  ok((await fetch(BASE + '/mcp', { headers: ai })).status === 405, 'GET -> 405');
+
+  const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  ok(init.status === 200 && init.data.result.protocolVersion === '2025-06-18' && init.data.result.serverInfo.name === 'notes', 'initialize', init.text.slice(0, 200));
+  ok(init.headers.get('cache-control') === 'no-store' && init.headers.get('x-frame-options') === 'DENY', 'no-store and the security headers');
+  const list = await rpc('tools/list');
+  ok(list.data.result.tools.length === 6 && list.data.result.tools.some((t) => t.name === 'add_note'), 'tools/list');
+
+  // the owner's switch is off by default
+  await setAi(false);
+  const st0 = (await req('/api/state', { auth: c })).data;
+  ok(st0.features.mcp === true && st0.settings.ai_connect === false, 'state: the connection exists and is off');
+  const offRead = await tool('get_overview', {}), offAdd = await tool('add_note', { text: 'TEST must not be saved' });
+  ok(offRead.isError && /turned off/.test(offRead.msg) && offAdd.isError, 'off: tools answer "turned off"');
+  ok(!(await req('/api/state', { auth: c })).data.notes.some((x) => x.text === 'TEST must not be saved'), 'off: nothing was saved');
+
+  // on: reads leave out everything private; add_note saves
+  ok((await setAi(true)).data.ai_connect === true, 'switch on');
+  const mk = async (text, o = {}) => (await req('/api/notes', { method: 'POST', auth: c, body: { text, ...o } })).data.id;
+  const pub = await mk('TEST mcp visible zebra', { starred: true }), priv = await mk('TEST mcp HIDDEN zebra', { private: true });
+  const sid = (await req('/api/sessions', { method: 'POST', auth: c, body: { date: '2026-01-06' } })).data.id;
+  await req('/api/sessions/' + sid, { method: 'PUT', auth: c, body: { discussed: 'TEST mcp HIDDEN discussed zebra', discussed_private: true } });
+  await req(`/api/sessions/${sid}/items`, { method: 'POST', auth: c, body: { kind: 'homework', text: 'TEST mcp homework zebra' } });
+  await req(`/api/sessions/${sid}/items`, { method: 'POST', auth: c, body: { kind: 'takeaway', text: 'TEST mcp HIDDEN takeaway zebra', private: true } });
+  const mood = (await req('/api/moods', { method: 'POST', auth: c, body: { score: 2, note: 'TEST mcp HIDDEN mood zebra', private: true } })).data.id;
+  await req('/api/settings', { method: 'PUT', auth: c, body: { therapist: 'TEST Dr Hiddenname' } });
+  const all = [await tool('get_overview', {}), await tool('list_notes', { limit: 200 }), await tool('search', { query: 'zebra', limit: 50 }), await tool('list_sessions', { limit: 50 }), await tool('get_mood', {})];
+  ok(all.every((r) => r.status === 200 && r.isError === false && r.v), 'on: every read tool answers');
+  ok(!all.some((r) => /HIDDEN|Hiddenname/.test(r.text)), 'nothing private, and no therapist name, in any answer');
+  ok(all[0].v.bring_to_session.some((x) => x.id === pub) && all[1].v.notes.some((x) => x.id === pub && x.bring_to_session), 'the non-private note is there');
+  ok(all[2].v.results.map((x) => x.type).sort().join() === 'homework,note', 'search finds only the non-private matches', JSON.stringify(all[2].v));
+  const ses = all[3].v.sessions.find((x) => x.id === sid);
+  ok(ses && ses.discussed === '' && ses.homework.length === 1 && ses.takeaways.length === 0, 'session: private text and items left out');
+  const add = await tool('add_note', { text: '  TEST mcp written by the assistant  ', bring_to_session: true });
+  const saved = (await req('/api/state', { auth: c })).data.notes.find((x) => x.id === (add.v && add.v.id));
+  ok(add.isError === false && saved && saved.text === 'TEST mcp written by the assistant' && saved.starred === 1 && saved.private === 0, 'add_note saves a starred, non-private note', add.msg);
+  ok((await tool('add_note', { text: '' })).isError && (await tool('list_notes', { from: 'yesterday' })).isError, 'bad input is a tool error, not a crash');
+  ok((await rpc('tools/call', { name: 'delete_note', arguments: { id: pub } })).data.error.code === -32602, 'there is no tool to delete or edit');
+
+  // clean up, and leave the switch off
+  for (const id of [pub, priv, add.v && add.v.id].filter(Boolean)) await req('/api/notes/' + id, { method: 'DELETE', auth: c });
+  await req('/api/moods/' + mood, { method: 'DELETE', auth: c });
+  await req('/api/sessions/' + sid, { method: 'DELETE', auth: c });
+  await req('/api/settings', { method: 'PUT', auth: c, body: { therapist: '' } });
+  await setAi(false);
 }
 
 console.log(results.join('\n'));

@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY,
   text TEXT NOT NULL,
   starred INTEGER NOT NULL DEFAULT 0,        -- "bring to session"
-  private INTEGER NOT NULL DEFAULT 0,        -- never sent to the AI, never on the prep sheet
+  private INTEGER NOT NULL DEFAULT 0,        -- never sent to any AI (summary draft or /mcp), never on the prep sheet
   covered_at INTEGER,                        -- epoch ms; NULL = open (carries over)
   covered_session_id INTEGER,                -- therapy_sessions.id it was covered in (optional)
   created_at INTEGER NOT NULL,
@@ -42,7 +42,7 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) 
 CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, drafts INTEGER NOT NULL DEFAULT 0, neurons REAL NOT NULL DEFAULT 0) WITHOUT ROWID;
 
 -- Mood check-ins (1-5). Daily ones have no session; before/after ones attach to a session (one per phase).
--- Never sent to the AI; private ones are also left off the prep sheet.
+-- Never part of the summary draft; private ones are also left off the prep sheet and out of the AI connection (/mcp).
 CREATE TABLE IF NOT EXISTS mood_checkins (
   id INTEGER PRIMARY KEY,
   day TEXT NOT NULL,                         -- America/Chicago day "YYYY-MM-DD"
@@ -56,7 +56,7 @@ CREATE TABLE IF NOT EXISTS mood_checkins (
 CREATE INDEX IF NOT EXISTS idx_mood_day ON mood_checkins(day);
 CREATE INDEX IF NOT EXISTS idx_mood_session ON mood_checkins(session_id);
 
--- Tags on mood check-ins (the fixed list is MOOD_TAGS in src/logic.js). Never sent to the AI.
+-- Tags on mood check-ins (the fixed list is MOOD_TAGS in src/logic.js). Never part of the summary draft.
 CREATE TABLE IF NOT EXISTS mood_tags (mood_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (mood_id, tag)) WITHOUT ROWID;
 
 -- Earlier versions of a session's summary (the last 10 per session), kept when a draft or restore replaces it.

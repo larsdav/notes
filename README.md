@@ -67,6 +67,8 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
     counting from the latest session's date. Deleting an added session skips that week; it isn't added back.
   - **Sign-in:** shows the email you're signed in with, and **Sign out** (ends the Access sign-in in this browser)
   - light/dark/auto theme
+  - **AI connection** (only shown once it is set up, see below): one switch, off by default, that lets an AI
+    assistant you have connected read your non-private notes and add a note
   - **Download my data** (JSON, including check-ins with tags and summary versions) and **Restore from a backup**.
     Restore only adds rows that are missing (same ids); it never changes or removes anything, and rows that don't
     pass the same checks as the app are skipped and counted.
@@ -82,8 +84,8 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 - Pure logic lives in `src/logic.js`: carry-over, the prep sheet, the AI prompt builder, and the
   streak and insight counting (`streakInfo`, `moodByDay`, `beforeAfter`, `topWords`, `tagInsights`, `insights`,
   `moodSince`), repeating sessions (`nextRepeatDate`) and backup checking (`cleanBackup`). `src/access.js` checks the
-  Cloudflare Access token with WebCrypto and no libraries. Unit tests are in `test/logic.test.mjs` and
-  `test/access.test.mjs`.
+  Cloudflare Access token with WebCrypto and no libraries. `src/mcp.js` is the AI connection (below). Unit tests are
+  in `test/logic.test.mjs`, `test/access.test.mjs` and `test/mcp.test.mjs`.
 - No frameworks, no third-party requests, no analytics. The service worker caches static files only, never `/api/`.
 
 ## Security
@@ -112,6 +114,61 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 - **AI privacy:** private notes and items, private "what we discussed" text and anything unchecked are removed
   on the server before the prompt is built. The prompt tells the model to use only facts from the notes, never
   diagnose, and only ask for support if the notes do. Mood check-ins are never part of the prompt.
+- **AI connection:** separate sign-in audience, off by default, private items removed, add-only. See "AI connection (MCP)".
+
+## AI connection (MCP)
+
+The Worker is also a [Model Context Protocol](https://modelcontextprotocol.io) server at `/mcp`, so an AI assistant
+(Claude, for example) can read the journal and help you reflect on it. `src/mcp.js`, no libraries; Streamable HTTP,
+stateless (one JSON answer per POST, no sessions or streams).
+
+**Tools**
+
+| Tool | What it gives |
+| --- | --- |
+| `get_overview` | next and last session, starred topics, open notes, open homework, recent mood, frequent words |
+| `list_notes` | notes, newest first; optional `from` / `to` days, `open_only`, `limit` |
+| `search` | word search across notes, sessions, summaries, takeaways, homework and mood notes |
+| `list_sessions` | sessions in full: discussed, takeaways, homework, summary, mood before and after, topics covered |
+| `get_mood` | check-ins with tags and notes, average per day and per tag |
+| `add_note` | saves a new, non-private note (optionally starred for the next session) |
+
+**What the AI can and can't do**
+
+- It never gets anything marked **Keep private**: private notes, takeaways, homework and check-ins, and "what we
+  discussed" text that is kept private. They are removed in one place (`aiVisible`) before any tool runs. It never gets
+  the therapist's name either.
+- It can add a note. It cannot edit, check off or delete anything, and it has no access to settings, backups or export.
+- **It is off until you turn it on:** Settings → AI connection. While that switch is off every tool answers
+  "turned off" and reads nothing. A backup can't turn it on.
+- What it reads goes to the assistant's company (Anthropic for Claude), under their terms, not Cloudflare's.
+
+**Sign-in.** `/mcp` has its own Cloudflare Access application with its own audience (`ACCESS_MCP_AUD`). Access does the
+OAuth sign-in for the assistant ([Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/));
+the Worker then checks the Access token exactly as it does for the app, but for that audience, and only for a person
+in `ACCESS_EMAILS` (never a service token). The two sides are separate: the app's sign-in can't call `/mcp`, and the
+assistant's token can't open the page, `/api/` or the export. A request with another site's `Origin` is refused, so a
+web page can't use your sign-in. Until `ACCESS_MCP_AUD` is set, `/mcp` answers 404.
+
+**Setting it up** (not done yet; nothing below is live until these steps are taken)
+
+1. Zero Trust → Access controls → Applications → add a **self-hosted** application "Notes: AI connection" with these
+   destinations on `weekly-notes.therealdavidlarsen.workers.dev`: `/mcp`, `/.well-known/oauth-authorization-server`,
+   `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/*` (the same paths as the
+   "Health: Claude connector" application). Policy: allow only your email, as in **Only David**.
+2. In its **Advanced settings**, turn on **Managed OAuth** and add `https://claude.ai/api/mcp/auth_callback` to
+   **Allowed redirect URIs**. A short access token lifetime (15 minutes) with a longer grant (for example 30 days) is fine.
+3. Copy the application's **AUD tag** into `ACCESS_MCP_AUD` in `wrangler.toml` `[vars]` and push to `main`.
+4. In Claude: Customize → Connectors → Add custom connector, URL `https://weekly-notes.therealdavidlarsen.workers.dev/mcp`.
+   Connect, and sign in with the emailed code.
+5. In Notes: Settings → AI connection → turn it on.
+
+To cut it off: turn the switch off (instant), disconnect the connector in Claude, or revoke the application's tokens
+in Zero Trust.
+
+Step 1 hasn't been tried on this app yet. If Access doesn't serve its OAuth discovery for a path-only application,
+the fallback is to turn on Managed OAuth on the **Notes** application itself and set `ACCESS_MCP_AUD` to the same
+value as `ACCESS_AUD`; that works, but the assistant's token is then also a valid sign-in for the rest of the app.
 
 ## Automatic backup and the session reminder
 
@@ -134,6 +191,7 @@ node scripts/mk-deploy.mjs devvars && npx wrangler d1 execute weekly-notes --loc
 npx wrangler dev --config wrangler.local.toml --port 8787   # local (no AI locally; drafting shows as unavailable)
 BASE=http://localhost:8787 node test/api.mjs main
 BASE=http://localhost:8787 node test/api.mjs features   # local only
+BASE=http://localhost:8787 node test/api.mjs mcp        # local only: the AI connection
 BASE=http://localhost:8787 SHOTS=/tmp/shots CHROME=/path/to/chrome node test/ui.mjs
 ```
 

@@ -2,6 +2,7 @@
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
 import { TZ, LIM, dayOf, validDay, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, dowOf, sessionReminder } from './logic.js';
 import { teamIssuer, listOf, keyStore, verifyAccess } from './access.js';
+import { mcpFetch } from './mcp.js';
 
 const AI_MODEL = '@cf/openai/gpt-oss-120b';
 const DRAFTS_PER_DAY = 20;
@@ -45,7 +46,8 @@ function serveAsset(name, request) {
 // ---------- sign-in (Cloudflare Access) ----------
 // Settings (Worker variables, not secrets): ACCESS_TEAM_DOMAIN (<team>.cloudflareaccess.com), ACCESS_AUD (the Access
 // application's AUD tag), ACCESS_EMAILS (who may use the app) and, optionally, ACCESS_SERVICE_TOKENS (service token
-// client ids, for the live tests). Local dev only: ACCESS_DEV_CERTS holds test signing keys, and is refused anywhere
+// client ids, for the live tests) and ACCESS_MCP_AUD (the AUD tag of the separate Access application that covers /mcp,
+// the AI connection; without it /mcp doesn't exist). Local dev only: ACCESS_DEV_CERTS holds test signing keys, and is refused anywhere
 // but localhost so it can never open the real app.
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const keyStores = new Map(); // issuer -> key lookup, kept while the isolate lives
@@ -60,10 +62,14 @@ function accessKeys(issuer, env, dev) {
   }
   return keyStores.get(id);
 }
-/** { user } when the request carries a valid Access token for an allowed email; { error, status } otherwise. */
-async function accessUser(request, env, url) {
-  const issuer = teamIssuer(env.ACCESS_TEAM_DOMAIN), aud = String(env.ACCESS_AUD || '').trim();
-  const emails = listOf(env.ACCESS_EMAILS), services = listOf(env.ACCESS_SERVICE_TOKENS);
+/**
+ * { user } when the request carries a valid Access token for an allowed email; { error, status } otherwise.
+ * `mcp`: the token must be for the AI connection's own Access application (ACCESS_MCP_AUD) and for a person, never a
+ * service token. Each audience opens only its own side: an app sign-in can't call /mcp, and an AI's token can't call /api.
+ */
+async function accessUser(request, env, url, mcp = false) {
+  const issuer = teamIssuer(env.ACCESS_TEAM_DOMAIN), aud = String((mcp ? env.ACCESS_MCP_AUD : env.ACCESS_AUD) || '').trim();
+  const emails = listOf(env.ACCESS_EMAILS), services = mcp ? [] : listOf(env.ACCESS_SERVICE_TOKENS);
   const dev = !!env.ACCESS_DEV_CERTS;
   if (!issuer || !aud || !(emails.length || services.length) || (dev && !LOCAL_HOSTS.has(url.hostname))) return { error: 'Sign-in is not configured yet.', status: 503 };
   const token = request.headers.get('cf-access-jwt-assertion');
@@ -122,6 +128,15 @@ async function addRepeatSession(env, d, today) {
   ]);
   return true;
 }
+// The AI connection (/mcp) exists only once its Access application's AUD tag is set, and answers only while the
+// owner's switch in Settings is on (off by default).
+const mcpOn = (env) => !!String(env.ACCESS_MCP_AUD || '').trim();
+const mcpCtx = (env) => ({
+  now: () => Date.now(),
+  load: () => loadAll(env),
+  enabled: async () => { const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'ai_connect'").first(); return !!r && r.value === '1'; },
+  addNote: (text, starred) => { const now = Date.now(); return env.DB.prepare('INSERT INTO notes (text, starred, private, created_at, updated_at) VALUES (?, ?, 0, ?, ?) RETURNING id, created_at').bind(text, bit(starred), now, now).first(); },
+});
 async function state(env) {
   const now = Date.now(), today = dayOf(now);
   let d = await loadAll(env);
@@ -129,8 +144,8 @@ async function state(env) {
   const u = await env.DB.prepare('SELECT drafts FROM ai_usage WHERE day = ?').bind(today).first();
   return {
     tz: TZ, now, today,
-    settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0, remind: d.settings.remind !== '0' },
-    features: { email: !!env.EMAIL, backups: !!env.BACKUPS },
+    settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0, remind: d.settings.remind !== '0', ai_connect: d.settings.ai_connect === '1' },
+    features: { email: !!env.EMAIL, backups: !!env.BACKUPS, mcp: mcpOn(env) },
     notes: d.notes, sessions: d.sessions, items: d.items, moods: d.moods,
     week: weekView(d.notes, d.sessions, d.items, today),
     insights: insights(d.moods, d.notes, d.sessions, today),
@@ -278,13 +293,14 @@ async function api(request, env, url, user) {
     const set = [];
     if (has(body, 'therapist')) { const t = str(body.therapist, LIM.therapist); if (t == null) return json({ error: 'Nothing to save.' }, 400); set.push(['therapist', t.trim()]); }
     if (has(body, 'remind')) set.push(['remind', body.remind ? '1' : '0']);
+    if (has(body, 'ai_connect')) set.push(['ai_connect', body.ai_connect ? '1' : '0']);
     if (has(body, 'repeat_every')) { if (!REPEATS.includes(body.repeat_every)) return json({ error: 'Pick how often sessions repeat.' }, 400); set.push(['repeat_every', String(body.repeat_every)]); }
     if (!set.length) return json({ error: 'Nothing to save.' }, 400);
     await env.DB.batch([
       ...set.map(([k, v]) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, v)),
       ...(has(body, 'repeat_every') ? [env.DB.prepare("DELETE FROM settings WHERE key = 'repeat_made'")] : []), // a new schedule starts fresh
     ]);
-    return json({ ok: true, ...Object.fromEntries(set.map(([k, v]) => [k, k === 'repeat_every' ? Number(v) : k === 'remind' ? v === '1' : v])) });
+    return json({ ok: true, ...Object.fromEntries(set.map(([k, v]) => [k, k === 'repeat_every' ? Number(v) : k === 'remind' || k === 'ai_connect' ? v === '1' : v])) });
   }
   if (p === '/api/prep' && m === 'GET') {
     const d = await loadAll(env);
@@ -465,6 +481,14 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     try {
+      // The AI connection: its own Access application and audience, and nothing unless ACCESS_MCP_AUD is set.
+      if (url.pathname === '/mcp') {
+        if (!mcpOn(env)) return withSec(json({ error: 'Not found' }, 404));
+        const ai = await accessUser(request, env, url, true);
+        const res = ai.error ? json({ error: ai.error }, ai.status) : await mcpFetch(request, url, mcpCtx(env));
+        if (res.status >= 400) console.warn(JSON.stringify({ event: 'request_failed', method: request.method, path: url.pathname, status: res.status }));
+        return withSec(res);
+      }
       // Everything, the page included, needs a valid Access sign-in (Access normally stops anyone else before this).
       const who = await accessUser(request, env, url);
       if (who.error) {

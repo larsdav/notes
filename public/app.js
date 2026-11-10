@@ -675,7 +675,10 @@ function renderSettings() {
       <label class="check"><input type="checkbox" id="remind" ${S.settings.remind ? 'checked' : ''}> Email me the evening before a session</label>
       <p class="muted small">It only says that you have a session tomorrow and how many topics are waiting. It never includes anything you wrote. Sent to ${signedInAs ? `<b>${esc(signedInAs)}</b>` : 'your sign-in address'}.</p>
       <div class="row"><button class="btn" id="testRemind">Send a test email</button></div></div>` : ''}
-    <div class="card"><h3>Privacy</h3><p class="muted small">Only the email addresses allowed in Cloudflare Access can sign in. Notes are stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Check-ins and insights are never sent to the AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else.</p></div>
+    ${S.features && S.features.mcp ? `<div class="card"><h3>AI connection</h3>
+      <label class="check"><input type="checkbox" id="aiConnect" ${S.settings.ai_connect ? 'checked' : ''}> Let an AI assistant I connect read my notes</label>
+      <p class="muted small">Off unless you turn it on. When on, an assistant you have connected and signed in through Cloudflare Access (Claude, for example) can read your notes, sessions, takeaways, homework and check-ins, and add a note when you ask it to. It never sees anything marked "Keep private" or your therapist's name, and it can't change or delete anything. What it reads goes to that assistant's company.</p></div>` : ''}
+    <div class="card"><h3>Privacy</h3><p class="muted small">Only the email addresses allowed in Cloudflare Access can sign in. Notes are stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Check-ins and insights are never sent to that AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else${S.features && S.features.mcp ? ', unless you turn on the AI connection above' : ''}.</p></div>
   </div>`;
   $('#saveTherapist').addEventListener('click', async () => { try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { toast(e.message); } });
   $$('input[name=theme]').forEach((r) => r.addEventListener('change', () => {
@@ -698,6 +701,10 @@ function renderSettings() {
   if ($('#showBackups')) $('#showBackups').addEventListener('click', async () => { try { drawBackups(await api('/api/backups')); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
   if ($('#remind')) $('#remind').addEventListener('change', async (e) => {
     try { await api('/api/settings', { method: 'PUT', body: { remind: e.target.checked } }); S.settings.remind = e.target.checked; toast(e.target.checked ? 'You\'ll get an email the evening before a session.' : 'Reminders are off.'); }
+    catch (err) { e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); }
+  });
+  if ($('#aiConnect')) $('#aiConnect').addEventListener('change', async (e) => {
+    try { await api('/api/settings', { method: 'PUT', body: { ai_connect: e.target.checked } }); S.settings.ai_connect = e.target.checked; toast(e.target.checked ? 'On. A connected assistant can read your non-private notes.' : 'Off. A connected assistant gets nothing.'); }
     catch (err) { e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); }
   });
   if ($('#testRemind')) $('#testRemind').addEventListener('click', async () => {

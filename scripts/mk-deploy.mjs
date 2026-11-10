@@ -20,7 +20,7 @@ if (cmd === 'schema') {
   const crons = [...toml.matchAll(/crons = \[([^\]]*)\]/g)].flatMap((m) => JSON.parse(`[${m[1]}]`)).map((cron) => ({ cron }));
   // The ACCESS_* variables come from [vars] in wrangler.toml (an environment variable of the same name overrides one).
   const tomlVars = Object.fromEntries([...(readFileSync(root + 'wrangler.toml', 'utf8').split(/^\[vars\]$/m)[1] || '').split(/^\[/m)[0].matchAll(/^([A-Z_]+)\s*=\s*"([^"]*)"/gm)].map((m) => [m[1], m[2]]));
-  const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS', 'MAIL_FROM', 'APP_URL'].map((k) => [k, process.env[k] || tomlVars[k]]).filter(([, v]) => v).map(([name, text]) => ({ type: 'plain_text', name, text }));
+  const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_MCP_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS', 'MAIL_FROM', 'APP_URL'].map((k) => [k, process.env[k] || tomlVars[k]]).filter(([, v]) => v).map(([name, text]) => ({ type: 'plain_text', name, text }));
   for (const k of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS']) if (!vars.some((v) => v.name === k)) throw new Error(`missing ${k} in wrangler.toml [vars]`);
   console.log('access:', vars.map((v) => `${v.name}=${v.text.slice(0, 24)}`).join(' '));
   const metadata = { main_module: 'worker.js', compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, { type: 'r2_bucket', name: 'BACKUPS', bucket_name: toml.match(/bucket_name = "([^"]+)"/)[1] }, { type: 'send_email', name: 'EMAIL', allowed_destination_addresses: JSON.parse(toml.match(/allowed_destination_addresses = (\[[^\]]*\])/)[1]) }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } } };
@@ -40,6 +40,6 @@ return { uploaded: up.success, etag: up.result && up.result.etag, subdomain: sub
   const { makeKeys, DEV, DEV_KEY_FILE } = await import('../test/access-dev.mjs');
   const k = await makeKeys();
   writeFileSync(DEV_KEY_FILE, JSON.stringify({ kid: k.kid, privateJwk: k.privateJwk }), { mode: 0o600 });
-  writeFileSync(root + '.dev.vars', [`ACCESS_TEAM_DOMAIN="${DEV.team}"`, `ACCESS_AUD="${DEV.aud}"`, `ACCESS_EMAILS="${DEV.email}"`, `ACCESS_SERVICE_TOKENS="${DEV.service}"`, `ACCESS_DEV_CERTS='${JSON.stringify(k.jwks)}'`, ''].join('\n'), { mode: 0o600 });
+  writeFileSync(root + '.dev.vars', [`ACCESS_TEAM_DOMAIN="${DEV.team}"`, `ACCESS_AUD="${DEV.aud}"`, `ACCESS_MCP_AUD="${DEV.mcpAud}"`, `ACCESS_EMAILS="${DEV.email}"`, `ACCESS_SERVICE_TOKENS="${DEV.service}"`, `ACCESS_DEV_CERTS='${JSON.stringify(k.jwks)}'`, ''].join('\n'), { mode: 0o600 });
 } else throw new Error('usage');
 console.log('wrote', cmd);
