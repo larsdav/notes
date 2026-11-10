@@ -1,10 +1,10 @@
-// Pure logic for Notes: Chicago time, carry-over, prep sheet, AI prompt building, sessions.
+// Pure logic for Notes: Chicago time, the journal (entries, on this day, writing counts), prep sheet, AI prompt building, sessions.
 // No I/O here, so it runs in the Worker and in `node --test`.
 
 export const TZ = 'America/Chicago';
 const DAY_MS = 86400000;
 /** Longest text the app keeps, per field. */
-export const LIM = { note: 4000, discussed: 20000, item: 1000, summary: 10000, therapist: 80, mood: 200, passkeyName: 60 };
+export const LIM = { note: 20000, discussed: 20000, item: 1000, summary: 10000, therapist: 80, mood: 200, passkeyName: 60 };
 
 // ---------- time ----------
 const fmt = new Intl.DateTimeFormat('en-US', {
@@ -31,6 +31,19 @@ export function validDay(d) {
 }
 export const addDays = (day, k) => new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)) + k * DAY_MS).toISOString().slice(0, 10);
 
+/**
+ * Epoch ms for an entry written "on" `day` (back-dated): that Chicago day at the wall-clock time it is now, so
+ * several entries added for one day keep their order. Noon if that time doesn't exist that day (clocks changing).
+ */
+export function atDay(day, nowMs) {
+  const [y, m, d] = [+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)];
+  const n = chicagoParts(nowMs);
+  const guess = Date.UTC(y, m, d, n.hour, n.minute, n.second);
+  const g = chicagoParts(guess);
+  const t = guess - (Date.UTC(g.year, g.month - 1, g.day, g.hour, g.minute, g.second) - guess);
+  return dayOf(t) === day ? t : Date.UTC(y, m, d, 18);
+}
+
 // ---------- sessions (therapy) ----------
 /** A session counts as "held" once its date is past, or it is today and something was written. */
 export const isWritten = (s, items = []) => !!((s.discussed && s.discussed.trim()) || items.some((i) => i.session_id === s.id));
@@ -43,30 +56,13 @@ export function nextSession(sessions, items, today) {
   return up.sort((a, b) => (a.date === b.date ? a.id - b.id : a.date < b.date ? -1 : 1))[0] || null;
 }
 
-const byStarThenAge = (a, b) => (b.starred - a.starred) || (a.created_at - b.created_at) || (a.id - b.id);
+const byAge = (a, b) => (a.created_at - b.created_at) || (a.id - b.id);
+/** Topics for the next session: entries flagged "bring to session" that haven't been covered in one yet. Oldest first. */
+export const topics = (notes) => notes.filter((n) => n.starred && !n.covered_at).sort(byAge);
 
-/**
- * The "This week" tab. Open (uncovered) notes never expire: anything written on or before the
- * last held session's day and still open is "carried over". Notes covered since then are listed as done.
- */
-export function weekView(notes, sessions, items, today) {
-  const last = lastHeld(sessions, items, today);
-  const cut = last ? last.date : null;
-  const open = notes.filter((n) => !n.covered_at);
-  const isCarried = (n) => cut != null && dayOf(n.created_at) <= cut;
-  return {
-    lastSession: last,
-    nextSession: nextSession(sessions, items, today),
-    fresh: open.filter((n) => !isCarried(n)).sort(byStarThenAge),
-    carried: open.filter(isCarried).sort(byStarThenAge),
-    covered: notes.filter((n) => n.covered_at && (cut == null || dayOf(n.covered_at) >= cut)).sort((a, b) => b.covered_at - a.covered_at),
-  };
-}
-
-/** One clean screen for the next session. Notes or homework flagged private never appear. */
+/** One clean screen for the next session. Entries or homework flagged private never appear. */
 export function prepSheet(notes, sessions, items, today, therapist = '', moods = []) {
-  const open = notes.filter((n) => !n.covered_at);
-  const shown = open.filter((n) => !n.private).sort(byStarThenAge);
+  const flagged = topics(notes);
   const hw = items.filter((i) => i.kind === 'homework' && !i.done);
   const dateOf = new Map(sessions.map((s) => [s.id, s.date]));
   const last = lastHeld(sessions, items, today), next = nextSession(sessions, items, today);
@@ -75,10 +71,9 @@ export function prepSheet(notes, sessions, items, today, therapist = '', moods =
     today, therapist, mood: { ...mood, since: last ? last.date : null },
     next: next ? { id: next.id, date: next.date } : null, // not the whole row: its text may be private
     lastSession: last ? { id: last.id, date: last.date } : null,
-    starred: shown.filter((n) => n.starred).map(pubNote),
-    open: shown.filter((n) => !n.starred).map(pubNote),
+    starred: flagged.filter((n) => !n.private).map(pubNote),
     homework: hw.filter((i) => !i.private).map((i) => ({ id: i.id, text: i.text, from: dateOf.get(i.session_id) || null })),
-    hiddenPrivate: open.length - shown.length + hw.filter((i) => i.private).length + mood.hidden,
+    hiddenPrivate: flagged.filter((n) => n.private).length + hw.filter((i) => i.private).length + mood.hidden,
   };
 }
 const pubNote = (n) => ({ id: n.id, text: n.text, starred: !!n.starred, created_at: n.created_at });
@@ -144,7 +139,7 @@ export function extractText(res) {
 /** True when Workers AI refused because the account's free daily allocation is used up. */
 export const isQuotaError = (msg) => /4006|daily free allocation|neurons? (limit|allocation)|exceeded.*(neuron|allocation)|quota/i.test(String(msg || ''));
 
-// ---------- mood check-ins, streaks, insights (plain counting, no AI) ----------
+// ---------- mood, writing counts, insights (plain counting, no AI) ----------
 export const MOOD_LABELS = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
 export const PHASES = ['before', 'after'];
 export const MOOD_TAGS = ['sleep', 'work', 'family', 'relationship', 'health', 'money', 'friends', 'exercise'];
@@ -153,17 +148,49 @@ export const cleanTags = (v) => (Array.isArray(v) ? MOOD_TAGS.filter((t) => v.in
 const r1 = (x) => Math.round(x * 10) / 10;
 
 /**
- * Streak of consecutive Chicago days with a mood check-in or a note. The streak is still "alive" if the
- * last logged day is yesterday (today isn't over yet). Returns { current, longest, today, checkedInToday }.
+ * Every mood there is, as check-in shaped rows: the check-ins themselves plus the optional mood on a journal entry
+ * (which is private when its entry is). Insights and the prep sheet count both the same way.
  */
-export function streakInfo(moods, notes, today) {
-  const days = new Set([...moods.map((m) => m.day), ...notes.map((n) => dayOf(n.created_at))].filter((d) => d && d <= today));
-  let current = 0;
-  let d = days.has(today) ? today : days.has(addDays(today, -1)) ? addDays(today, -1) : null;
-  while (d && days.has(d)) { current++; d = addDays(d, -1); }
-  let longest = 0, run = 0, prev = null;
-  for (const x of [...days].sort()) { run = prev && addDays(prev, 1) === x ? run + 1 : 1; longest = Math.max(longest, run); prev = x; }
-  return { current, longest, today: days.has(today), checkedInToday: moods.some((m) => m.day === today) };
+export function moodPoints(notes, moods) {
+  const fromEntries = notes.filter((n) => n.mood != null).map((n) => ({ id: 'n' + n.id, day: dayOf(n.created_at), score: n.mood, note: '', private: n.private ? 1 : 0, session_id: null, phase: null, created_at: n.created_at, tags: n.tags || [] }));
+  return [...moods, ...fromEntries].sort((a, b) => (a.day === b.day ? a.created_at - b.created_at : a.day < b.day ? -1 : 1));
+}
+
+const wordCount = (t) => (String(t || '').match(/\S+/g) || []).length;
+/** `day` moved back `k` calendar months, or null when that month has no such day (the 31st). */
+export function monthsBack(day, k) {
+  const d = +day.slice(8, 10), t = new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1 - k, d));
+  return t.getUTCDate() === d ? t.toISOString().slice(0, 10) : null;
+}
+/** Entries written on this date before: a month ago, six months ago, and each earlier year. Newest first, empty ones left out. */
+export function onThisDay(notes, today) {
+  const byDay = new Map();
+  for (const n of notes) { const d = dayOf(n.created_at); byDay.set(d, [...(byDay.get(d) || []), n]); }
+  const first = [...byDay.keys()].sort()[0];
+  const out = [];
+  const add = (label, day) => { if (day && byDay.has(day)) out.push({ label, day, notes: byDay.get(day).sort(byAge) }); };
+  add('A month ago', monthsBack(today, 1));
+  add('Six months ago', monthsBack(today, 6));
+  for (let y = 1; first && +today.slice(0, 4) - y >= +first.slice(0, 4); y++) add(y === 1 ? 'A year ago' : `${y} years ago`, monthsBack(today, 12 * y));
+  return out;
+}
+/**
+ * How much has been written: totals, days written (all and in the last 30), and words per week for the last
+ * `weeks` weeks (Sunday to Saturday, oldest first, the current week last).
+ */
+export function writingStats(notes, today, weeks = 12) {
+  const days = new Set(), recent = new Set();
+  const since30 = addDays(today, -29), thisWeek = addDays(today, -dowOf(today));
+  const byWeek = Array.from({ length: weeks }, (_, i) => ({ start: addDays(thisWeek, -7 * (weeks - 1 - i)), words: 0, entries: 0 }));
+  let words = 0;
+  for (const n of notes) {
+    const d = dayOf(n.created_at), w = wordCount(n.text);
+    words += w; days.add(d);
+    if (d >= since30 && d <= today) recent.add(d);
+    const k = byWeek.findLast((b) => b.start <= d);
+    if (k && d <= today) { k.words += w; k.entries++; }
+  }
+  return { entries: notes.length, words, days: days.size, days30: recent.size, byWeek };
 }
 
 /** Average mood per day, oldest first: [{ day, avg, n }]. */
@@ -206,13 +233,13 @@ export function topWords(texts, limit = 12) {
   return [...count].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).slice(0, limit).map(([word, n]) => ({ word, count: n }));
 }
 
-/** Everything the Insights tab and Home need, computed from the user's own data. */
+/** Everything the Insights tab needs, computed from the user's own data. `moods` is every mood (moodPoints). */
 export function insights(moods, notes, sessions, today) {
   const avgOf = (xs) => (xs.length ? r1(xs.reduce((t, m) => t + m.score, 0) / xs.length) : null);
   const last7 = moods.filter((m) => m.day > addDays(today, -7) && m.day <= today);
   const prev7 = moods.filter((m) => m.day > addDays(today, -14) && m.day <= addDays(today, -7));
   return {
-    streak: streakInfo(moods, notes, today),
+    writing: writingStats(notes, today),
     byDay: moodByDay(moods),
     beforeAfter: beforeAfter(moods, sessions),
     words: topWords(notes.map((n) => n.text)),
@@ -258,6 +285,7 @@ export function nextRepeatDate(sessions, every, today) {
 // ---------- restore from backup ----------
 const isInt = (v) => Number.isSafeInteger(v);
 const optInt = (v) => v == null || isInt(v);
+export const isScore = (v) => Number.isInteger(v) && v >= 1 && v <= 5;
 const isId = (v) => isInt(v) && v > 0;
 const isText = (v, max, allowEmpty = true) => typeof v === 'string' && v.length <= max && (allowEmpty || v.trim() !== '');
 const bit = (v) => (v ? 1 : 0);
@@ -271,13 +299,13 @@ export function cleanBackup(data) {
   const take = (list, ok, map, into) => {
     for (const r of Array.isArray(list) ? list : []) { if (r && typeof r === 'object' && ok(r)) into.push(map(r)); else out.bad++; }
   };
-  take(data.notes, (r) => isId(r.id) && isText(r.text, LIM.note, false) && optInt(r.covered_at) && optInt(r.covered_session_id) && isInt(r.created_at) && isInt(r.updated_at),
-    (r) => ({ id: r.id, text: r.text, starred: bit(r.starred), private: bit(r.private), covered_at: r.covered_at ?? null, covered_session_id: r.covered_session_id ?? null, created_at: r.created_at, updated_at: r.updated_at }), out.notes);
+  take(data.notes, (r) => isId(r.id) && isText(r.text, LIM.note, false) && optInt(r.covered_at) && optInt(r.covered_session_id) && isInt(r.created_at) && isInt(r.updated_at) && (r.mood == null || isScore(r.mood)),
+    (r) => ({ id: r.id, text: r.text, starred: bit(r.starred), private: bit(r.private), covered_at: r.covered_at ?? null, covered_session_id: r.covered_session_id ?? null, created_at: r.created_at, updated_at: r.updated_at, mood: r.mood ?? null, tags: cleanTags(r.tags) }), out.notes);
   take(data.sessions, (r) => isId(r.id) && validDay(r.date) && isText(r.discussed ?? '', LIM.discussed) && isText(r.summary ?? '', LIM.summary) && (r.summary_tone == null || Object.hasOwn(TONES, r.summary_tone)) && optInt(r.summary_at) && isInt(r.created_at) && isInt(r.updated_at),
     (r) => ({ id: r.id, date: r.date, discussed: r.discussed ?? '', discussed_private: bit(r.discussed_private), summary: r.summary ?? '', summary_tone: r.summary_tone ?? null, summary_at: r.summary_at ?? null, created_at: r.created_at, updated_at: r.updated_at }), out.sessions);
   take(data.items, (r) => isId(r.id) && isId(r.session_id) && (r.kind === 'takeaway' || r.kind === 'homework') && isText(r.text, LIM.item, false) && optInt(r.done_at) && isInt(r.created_at),
     (r) => ({ id: r.id, session_id: r.session_id, kind: r.kind, text: r.text, private: bit(r.private), done: bit(r.done), done_at: r.done_at ?? null, created_at: r.created_at }), out.items);
-  take(data.mood_checkins, (r) => isId(r.id) && validDay(r.day) && isInt(r.score) && r.score >= 1 && r.score <= 5 && isText(r.note ?? '', LIM.mood) && optInt(r.session_id) && (r.phase == null || PHASES.includes(r.phase)) && (r.phase == null) === (r.session_id == null) && isInt(r.created_at),
+  take(data.mood_checkins, (r) => isId(r.id) && validDay(r.day) && isScore(r.score) && isText(r.note ?? '', LIM.mood) && optInt(r.session_id) && (r.phase == null || PHASES.includes(r.phase)) && (r.phase == null) === (r.session_id == null) && isInt(r.created_at),
     (r) => ({ id: r.id, day: r.day, score: r.score, note: r.note ?? '', private: bit(r.private), session_id: r.session_id ?? null, phase: r.phase ?? null, created_at: r.created_at, tags: cleanTags(r.tags) }), out.moods);
   take(data.summary_versions, (r) => isId(r.id) && isId(r.session_id) && isText(r.text, LIM.summary, false) && (r.tone == null || Object.hasOwn(TONES, r.tone)) && isInt(r.created_at),
     (r) => ({ id: r.id, session_id: r.session_id, text: r.text, tone: r.tone ?? null, created_at: r.created_at }), out.versions);
@@ -302,11 +330,10 @@ export const dowOf = (day) => new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 
 export function sessionReminder(notes, sessions, items, today, appUrl = '') {
   const next = nextSession(sessions, items, today);
   if (!next || next.date !== addDays(today, 1)) return null;
-  const open = notes.filter((n) => !n.covered_at);
-  const starred = open.filter((n) => n.starred).length;
+  const flagged = topics(notes).length;
   const homework = items.filter((i) => i.kind === 'homework' && !i.done).length;
   const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
-  const waiting = [open.length ? `${n(open.length, 'open topic', 'open topics')}${starred ? ` (${starred} starred)` : ''}` : '', homework ? n(homework, 'homework item', 'homework items') : ''].filter(Boolean);
+  const waiting = [flagged ? n(flagged, 'topic to bring', 'topics to bring') : '', homework ? n(homework, 'homework item', 'homework items') : ''].filter(Boolean);
   const line = waiting.length ? `Waiting in Notes: ${waiting.join(' and ')}.` : 'Nothing is waiting in Notes yet.';
   const text = ['You have a session tomorrow.', line, 'A few minutes with the prep sheet tonight can help.', appUrl, '', 'Turn this reminder off in Notes under Settings.'].filter((l) => l !== null).join('\n');
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));

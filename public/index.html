@@ -33,8 +33,8 @@
   <header class="top">
     <div class="brand">Notes</div>
     <nav class="tabs" id="tabs" aria-label="Sections">
-      <button data-tab="home" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-6 8 6v8a1 1 0 0 1-1 1h-5v-5h-4v5H5a1 1 0 0 1-1-1z"/></svg><span>Home</span></button>
-      <button data-tab="week"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 9h6M9 13h6M9 17h3"/></svg><span>This week</span></button>
+      <button data-tab="today" class="on"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19l1-4L16.5 4.5a1.8 1.8 0 0 1 2.6 0l.4.4a1.8 1.8 0 0 1 0 2.6L9 18z M14.5 6.5l3 3"/></svg><span>Today</span></button>
+      <button data-tab="journal"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h11a1 1 0 0 1 1 1v15H7a1 1 0 0 1-1-1zM6 4a1 1 0 0 0-1 1v14M9 9h6M9 13h6"/></svg><span>Journal</span></button>
       <button data-tab="sessions"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14v14H5zM5 10h14M9 3v4M15 3v4"/></svg><span>Sessions</span></button>
       <button data-tab="insights"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19h16M5 15l4-5 4 3 6-7"/></svg><span>Insights</span></button>
       <button data-tab="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg><span>Settings</span></button>
@@ -45,21 +45,27 @@
     </div>
   </header>
   <main class="wrap">
-    <section id="tab-home" class="tab"></section>
-    <section id="tab-week" class="tab" hidden>
+    <section id="tab-today" class="tab">
+      <div id="todayHead"></div>
       <div class="card composer">
-        <label for="compose" class="h3">Add a note</label>
-        <textarea id="compose" rows="4" maxlength="4000" placeholder="Something to bring up, a thought, a moment from this week… (tap the mic on your keyboard to dictate)"></textarea>
+        <label for="compose" class="sr">Write an entry</label>
+        <textarea id="compose" rows="9" maxlength="20000" placeholder="What's on your mind? (tap the mic on your keyboard to dictate)"></textarea>
         <div class="row-sb wrapline">
           <div class="toggles">
             <label class="pill"><input type="checkbox" id="composeStar"> <span>★ Bring to session</span></label>
             <label class="pill"><input type="checkbox" id="composePrivate"> <span>Keep private</span></label>
           </div>
-          <div class="row"><span class="saved muted small" id="composeStatus" aria-live="polite"></span><button class="btn primary" id="composeAdd">Add note</button></div>
+          <div class="row"><span class="saved muted small" id="composeStatus" aria-live="polite"></span><button class="btn primary" id="composeAdd">Save entry</button></div>
         </div>
+        <details class="more" id="composeMore"><summary>Mood, tags and date <span class="muted small">(optional)</span></summary>
+          <div class="moods compact" id="composeMood" role="group" aria-label="Mood from 1 (rough) to 5 (great), optional"></div>
+          <div class="tags" id="composeTags" role="group" aria-label="Tags (optional)"></div>
+          <label class="field m0"><span>Date <span class="muted small">(leave empty for today)</span></span><input type="date" id="composeDay"></label>
+        </details>
       </div>
-      <div id="weekList"></div>
+      <div id="todayBelow"></div>
     </section>
+    <section id="tab-journal" class="tab" hidden></section>
     <section id="tab-sessions" class="tab" hidden></section>
     <section id="tab-insights" class="tab" hidden></section>
     <section id="tab-settings" class="tab" hidden></section>

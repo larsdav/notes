@@ -5,6 +5,7 @@
 //   BASE=<url> DRAFT=1 node test/api.mjs draft   (real AI drafts from fake notes)
 //   BASE=<local url> node test/api.mjs features  (tags, repeating sessions, restore, summary versions; LOCAL ONLY:
 //   restore writes rows with fixed ids 900001+, and repeat settings are changed)
+//   BASE=<local url> node test/api.mjs mcp       (the AI connection at /mcp: who gets in, the switch, privacy; LOCAL ONLY)
 import { writeFileSync, readFileSync } from 'node:fs';
 import { authHeaders, isLive, signToken, DEV, DEV_KEY_FILE } from './access-dev.mjs';
 const BASE = process.env.BASE.replace(/\/$/, '');
@@ -101,7 +102,7 @@ if (phase === 'main') {
   await req('/api/notes/' + rn, { method: 'DELETE', auth: c });
   await req('/api/sessions/' + rs, { method: 'DELETE', auth: c });
   const prep = await req('/api/prep', { auth: c });
-  ok(prep.status === 200 && prep.data.starred.some((n) => n.id === n1.data.id) && prep.data.open.some((n) => n.id === n3.data.id), 'prep sheet lists starred + open notes');
+  ok(prep.status === 200 && prep.data.starred.some((n) => n.id === n1.data.id) && !('open' in prep.data) && !prep.text.includes('TEST sleep schedule'), 'prep sheet lists flagged entries only, not every entry');
   ok(!prep.text.includes('okapi') && prep.data.hiddenPrivate === 1, 'prep sheet excludes the private note (and counts it)');
   const s1 = await req('/api/sessions', { method: 'POST', auth: c, body: { date: st0.data.today } });
   ok(s1.status === 201 && s1.data.date === st0.data.today, 'create a session for today');
@@ -115,8 +116,7 @@ if (phase === 'main') {
   ok((await req(`/api/sessions/${sid}`, { method: 'PUT', auth: c, body: { discussed: 'TEST we talked' } })).data.session.discussed === 'TEST we talked', 'save "what we discussed"');
   ok((await req('/api/notes/' + n1.data.id, { method: 'PUT', auth: c, body: { covered: true, session_id: sid } })).data.note.covered_session_id === sid, 'check off a topic in the session');
   const st1 = (await req('/api/state', { auth: c })).data;
-  ok(st1.week.covered.some((n) => n.id === n1.data.id) && st1.week.fresh.every((n) => n.id !== n1.data.id), 'covered topic leaves the open list');
-  ok(st1.week.carried.some((n) => n.id === n3.data.id), 'open topic carries over after the session is written');
+  ok(st1.notes.find((n) => n.id === n1.data.id).covered_session_id === sid && st1.lastSession && st1.lastSession.date === st1.today && !('week' in st1), 'state: the covered entry keeps its session, and the last session is today');
   const prep2 = (await req('/api/prep', { auth: c })).data;
   ok(prep2.homework.some((h) => h.id === hw.data.id) && !prep2.starred.some((n) => n.id === n1.data.id), 'prep: open homework shows, covered topic gone');
   ok((await req('/api/items/' + hw.data.id, { method: 'PUT', auth: c, body: { done: true } })).data.item.done === 1, 'check off homework');
@@ -127,8 +127,31 @@ if (phase === 'main') {
   ok(ex.status === 200 && /attachment; filename="notes-backup-/.test(ex.headers.get('content-disposition') || '') && ex.data.notes.length >= 3 && ex.data.sessions.length >= 1 && ex.data.items.length >= 2, 'JSON export has notes, sessions, items');
   ok(ex.headers.get('cache-control') === 'no-store', 'export is no-store');
   ok((await req('/api/notes/999999', { method: 'PUT', auth: c, body: { text: 'x' } })).status === 404, 'unknown note -> 404');
-  // mood check-ins, streak, insights
+  // journal entries: optional mood and tags, back-dating, long text
   const today = st1.today;
+  const dayOfMs = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+  const weekAgo = new Date(Date.parse(today + 'T12:00:00Z') - 7 * 864e5).toISOString().slice(0, 10);
+  const e1 = await req('/api/notes', { method: 'POST', auth: c, body: { text: 'TEST entry with mood', mood: 4, tags: ['sleep', 'bogus', 'work'], day: weekAgo } });
+  ok(e1.status === 201 && e1.data.mood === 4 && e1.data.tags.join() === 'sleep,work' && dayOfMs(e1.data.created_at) === weekAgo, 'entry saved with a mood, known tags only, on an earlier day', JSON.stringify(e1.data));
+  const eRow = async () => (await req('/api/state', { auth: c })).data.notes.find((n) => n.id === e1.data.id);
+  ok((await eRow()).mood === 4 && (await eRow()).tags.join() === 'sleep,work' && (await req('/api/state', { auth: c })).data.notes.find((n) => n.id === n3.data.id).mood === null, 'state: entries carry their mood and tags (null when none)');
+  for (const [b, why] of [[{ text: 'TEST x', mood: 0 }, 'mood 0'], [{ text: 'TEST x', mood: 6 }, 'mood 6'], [{ text: 'TEST x', mood: '3' }, 'mood as text'], [{ text: 'TEST x', day: '2099-01-01' }, 'a future day'], [{ text: 'TEST x', day: 'yesterday' }, 'a bad day']]) {
+    ok((await req('/api/notes', { method: 'POST', auth: c, body: b })).status === 400, `entry rejected: ${why}`);
+  }
+  ok((await req('/api/notes/' + e1.data.id, { method: 'PUT', auth: c, body: { mood: 9 } })).status === 400 && (await req('/api/notes/' + e1.data.id, { method: 'PUT', auth: c, body: { day: '2099-01-01' } })).status === 400, 'bad mood or a future day on an edit is rejected');
+  const moved = await req('/api/notes/' + e1.data.id, { method: 'PUT', auth: c, body: { day: today, tags: ['family'] } });
+  ok(moved.status === 200 && dayOfMs(moved.data.note.created_at) === today && (await eRow()).tags.join() === 'family' && (await eRow()).mood === 4, 'an edit can move the day and replace the tags, and leaves the mood alone');
+  ok((await req('/api/state', { auth: c })).data.insights.byDay.some((d) => d.day === today && d.avg === 4), 'the mood on an entry counts in insights on its day');
+  await req('/api/notes/' + e1.data.id, { method: 'PUT', auth: c, body: { mood: null } });
+  ok((await eRow()).mood === null && (await eRow()).text === 'TEST entry with mood', 'mood can be cleared without touching the text');
+  const long = 'TEST ' + 'long entry '.repeat(1400);
+  const e2 = await req('/api/notes', { method: 'POST', auth: c, body: { text: long, mood: 2, tags: ['work'] } });
+  ok(e2.status === 201 && (await req('/api/state', { auth: c })).data.notes.find((n) => n.id === e2.data.id).text.length === long.trim().length, 'a 15,000-character entry is kept whole');
+  ok((await req('/api/export', { auth: c })).data.notes.find((n) => n.id === e2.data.id).mood === 2, 'export carries the mood and tags of an entry');
+  await req('/api/notes/' + e2.data.id, { method: 'DELETE', auth: c }); await req('/api/notes/' + e1.data.id, { method: 'DELETE', auth: c });
+  const gone = (await req('/api/state', { auth: c })).data;
+  ok(!gone.notes.some((n) => n.id === e2.data.id) && !gone.insights.tags.some((t) => t.tag === 'work'), 'deleting an entry removes its mood and tags too');
+  // mood check-ins (the old kind, and before/after a session), insights
   const m1 = await req('/api/moods', { method: 'POST', auth: c, body: { score: 4, note: '  TEST feeling   steady  ' } });
   ok(m1.status === 201 && m1.data.day === today && m1.data.phase === null, 'daily check-in saved for today (Chicago)', m1.status);
   const mp = await req('/api/moods', { method: 'POST', auth: c, body: { score: 2, note: 'TEST PRIVATE heron', private: true } });
@@ -145,7 +168,7 @@ if (phase === 'main') {
   const st3 = (await req('/api/state', { auth: c })).data;
   ok(st3.moods.filter((x) => x.session_id === sid && x.phase === 'before').map((x) => x.score).join() === '2', 'a new "before" mood replaces the old one for that session');
   ok(st3.moods.find((x) => x.id === m1.data.id).note === 'TEST feeling steady', 'check-in note trimmed to one line');
-  ok(st3.insights.streak.current >= 2 && st3.insights.streak.today && st3.insights.streak.checkedInToday, 'streak counts today and yesterday', JSON.stringify(st3.insights.streak));
+  ok(st3.insights.writing.entries >= 3 && st3.insights.writing.days30 >= 1 && st3.insights.writing.byWeek.length === 12 && !('streak' in st3.insights), 'insights: writing counts, and no streak', JSON.stringify(st3.insights.writing));
   const row = st3.insights.beforeAfter.rows.find((r) => r.id === sid);
   ok(row && row.before === 2 && row.after === 5 && row.change === 3, 'insights: before vs after for the session', JSON.stringify(row));
   ok(st3.insights.byDay.some((d) => d.day === today) && st3.insights.byDay.some((d) => d.day === yday), 'insights: mood by day');
@@ -194,7 +217,7 @@ if (phase === 'features') {
   await req('/api/settings', { method: 'PUT', auth: c, body: { repeat_every: 7 } });
   s1 = await st();
   const auto = s1.sessions.find((x) => x.date === addDays(today, 4));
-  ok(auto && s1.week.nextSession && s1.week.nextSession.id === auto.id && s1.settings.repeat_every === 7, 'weekly repeat adds the next session (latest + 7 days)', JSON.stringify(s1.sessions.map((x) => x.date)));
+  ok(auto && s1.nextSession && s1.nextSession.id === auto.id && s1.settings.repeat_every === 7, 'weekly repeat adds the next session (latest + 7 days)', JSON.stringify(s1.sessions.map((x) => x.date)));
   ok((await st()).sessions.filter((x) => x.date === addDays(today, 4)).length === 1, 'loading again adds no duplicate');
   await req('/api/sessions/' + auto.id, { method: 'DELETE', auth: c });
   ok(!(await st()).sessions.some((x) => x.date === addDays(today, 4)), 'a deleted repeat session (a skipped week) is not added back');
@@ -292,6 +315,78 @@ if (phase === 'features') {
   for (const bad of ['notes-backup-2026-11-10.json.x', 'x.json', '..%2Fx']) ok((await req('/api/backups/' + bad, { auth: c })).status === 404, 'other names are not found: ' + bad);
   ok(refused((await req('/api/backups')).status), 'signed out: no list');
   ok((await req('/api/backups', { method: 'POST', headers: { ...c, 'content-type': 'application/json' }, body: {} })).status === 403, 'saving a copy needs the app header (CSRF)');
+}
+
+// The AI connection (/mcp). LOCAL ONLY: it signs tokens for the AI connection's own Access audience with the dev key.
+if (phase === 'mcp') {
+  const k = JSON.parse(readFileSync(DEV_KEY_FILE, 'utf8'));
+  const tok = (claims) => signToken(k.privateJwk, k.kid, claims);
+  const ai = { 'cf-access-jwt-assertion': await tok({ aud: [DEV.mcpAud] }) };
+  const c = await authHeaders();
+  let n = 0;
+  const rpc = async (method, params, auth = ai, headers = {}) => {
+    const res = await fetch(BASE + '/mcp', { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...auth, ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method, params }) });
+    const text = await res.text(); let data = null; try { data = JSON.parse(text); } catch {}
+    return { status: res.status, headers: res.headers, text, data };
+  };
+  const tool = async (name, args) => { const r = await rpc('tools/call', { name, arguments: args }); const res = r.data && r.data.result; let v = null; try { v = JSON.parse(res.content[0].text); } catch {} return { ...r, isError: res && res.isError, msg: res && res.content[0].text, v }; };
+  const setAi = (on) => req('/api/settings', { method: 'PUT', auth: c, body: { ai_connect: on } });
+
+  // who gets in: only a token for the AI connection's own audience, for an allowed person
+  ok((await rpc('ping', {}, {})).status === 401, 'no token -> 401');
+  ok((await rpc('ping', {}, c)).status === 401, "the app's own sign-in can't call /mcp (wrong audience)");
+  ok((await rpc('ping', {}, { 'cf-access-jwt-assertion': await tok({ aud: [DEV.mcpAud], email: 'someone@else.example' }) })).status === 401, 'another email -> 401');
+  ok((await rpc('ping', {}, { 'cf-access-jwt-assertion': await tok({ aud: [DEV.mcpAud], email: undefined, common_name: DEV.service }) })).status === 401, 'a service token -> 401 (people only)');
+  for (const [m, p] of [['GET', '/api/state'], ['GET', '/api/export'], ['GET', '/']]) ok((await req(p, { method: m, auth: ai })).status === 401, `the AI's token can't open ${p}`);
+  ok((await req('/api/notes', { method: 'POST', auth: ai, body: { text: 'TEST nope' } })).status === 401, "the AI's token can't write through /api");
+  ok((await rpc('ping', {}, ai, { origin: 'https://evil.example' })).status === 403, 'a web page on another origin is blocked');
+  ok((await fetch(BASE + '/mcp', { headers: ai })).status === 405, 'GET -> 405');
+
+  const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  ok(init.status === 200 && init.data.result.protocolVersion === '2025-06-18' && init.data.result.serverInfo.name === 'notes', 'initialize', init.text.slice(0, 200));
+  ok(init.headers.get('cache-control') === 'no-store' && init.headers.get('x-frame-options') === 'DENY', 'no-store and the security headers');
+  const list = await rpc('tools/list');
+  ok(list.data.result.tools.length === 6 && list.data.result.tools.some((t) => t.name === 'add_entry') && list.data.result.tools.some((t) => t.name === 'list_entries'), 'tools/list');
+
+  // the owner's switch is off by default
+  await setAi(false);
+  const st0 = (await req('/api/state', { auth: c })).data;
+  ok(st0.features.mcp === true && st0.settings.ai_connect === false, 'state: the connection exists and is off');
+  const offRead = await tool('get_overview', {}), offAdd = await tool('add_entry', { text: 'TEST must not be saved' });
+  ok(offRead.isError && /turned off/.test(offRead.msg) && offAdd.isError, 'off: tools answer "turned off"');
+  ok(!(await req('/api/state', { auth: c })).data.notes.some((x) => x.text === 'TEST must not be saved'), 'off: nothing was saved');
+
+  // on: reads leave out everything private; add_entry saves
+  ok((await setAi(true)).data.ai_connect === true, 'switch on');
+  const mk = async (text, o = {}) => (await req('/api/notes', { method: 'POST', auth: c, body: { text, ...o } })).data.id;
+  const pub = await mk('TEST mcp visible zebra', { starred: true, mood: 5, tags: ['friends'] }), priv = await mk('TEST mcp HIDDEN zebra', { private: true, mood: 1, tags: ['money'] });
+  const sid = (await req('/api/sessions', { method: 'POST', auth: c, body: { date: '2026-01-06' } })).data.id;
+  await req('/api/sessions/' + sid, { method: 'PUT', auth: c, body: { discussed: 'TEST mcp HIDDEN discussed zebra', discussed_private: true } });
+  await req(`/api/sessions/${sid}/items`, { method: 'POST', auth: c, body: { kind: 'homework', text: 'TEST mcp homework zebra' } });
+  await req(`/api/sessions/${sid}/items`, { method: 'POST', auth: c, body: { kind: 'takeaway', text: 'TEST mcp HIDDEN takeaway zebra', private: true } });
+  const mood = (await req('/api/moods', { method: 'POST', auth: c, body: { score: 2, note: 'TEST mcp HIDDEN mood zebra', private: true } })).data.id;
+  await req('/api/settings', { method: 'PUT', auth: c, body: { therapist: 'TEST Dr Hiddenname' } });
+  const all = [await tool('get_overview', {}), await tool('list_entries', { limit: 200 }), await tool('search', { query: 'zebra', limit: 50 }), await tool('list_sessions', { limit: 50 }), await tool('get_mood', {})];
+  ok(all.every((r) => r.status === 200 && r.isError === false && r.v), 'on: every read tool answers');
+  ok(!all.some((r) => /HIDDEN|Hiddenname/.test(r.text)), 'nothing private, and no therapist name, in any answer');
+  ok(all[0].v.bring_to_session.some((x) => x.id === pub) && all[1].v.entries.some((x) => x.id === pub && x.bring_to_session && x.mood === 5 && x.tags.join() === 'friends') && all[0].v.latest_entries.some((x) => x.id === pub), 'the non-private entry is there, with its mood and tags');
+  ok(all[4].v.moods.some((x) => x.score === 5 && x.tags.join() === 'friends') && !all[4].v.moods.some((x) => x.score === 1) && !all[4].v.by_tag.some((t) => t.tag === 'money'), "get_mood has the entry's mood, and not the private entry's", JSON.stringify(all[4].v.moods));
+  ok((await tool('list_entries', { tag: 'friends' })).v.entries.length === 1 && (await tool('list_entries', { tag: 'money' })).v.entries.length === 0, 'list_entries by tag');
+  ok(all[2].v.results.map((x) => x.type).sort().join() === 'entry,homework', 'search finds only the non-private matches', JSON.stringify(all[2].v));
+  const ses = all[3].v.sessions.find((x) => x.id === sid);
+  ok(ses && ses.discussed === '' && ses.homework.length === 1 && ses.takeaways.length === 0, 'session: private text and items left out');
+  const add = await tool('add_entry', { text: '  TEST mcp written by the assistant  ', bring_to_session: true, mood: 3 });
+  const saved = (await req('/api/state', { auth: c })).data.notes.find((x) => x.id === (add.v && add.v.id));
+  ok(add.isError === false && saved && saved.text === 'TEST mcp written by the assistant' && saved.starred === 1 && saved.private === 0 && saved.mood === 3, 'add_entry saves a flagged, non-private entry with its mood', add.msg);
+  ok((await tool('add_entry', { text: '' })).isError && (await tool('add_entry', { text: 'TEST', mood: 7 })).isError && (await tool('list_entries', { from: 'yesterday' })).isError, 'bad input is a tool error, not a crash');
+  ok((await rpc('tools/call', { name: 'delete_note', arguments: { id: pub } })).data.error.code === -32602, 'there is no tool to delete or edit');
+
+  // clean up, and leave the switch off
+  for (const id of [pub, priv, add.v && add.v.id].filter(Boolean)) await req('/api/notes/' + id, { method: 'DELETE', auth: c });
+  await req('/api/moods/' + mood, { method: 'DELETE', auth: c });
+  await req('/api/sessions/' + sid, { method: 'DELETE', auth: c });
+  await req('/api/settings', { method: 'PUT', auth: c, body: { therapist: '' } });
+  await setAi(false);
 }
 
 console.log(results.join('\n'));
