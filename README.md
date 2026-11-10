@@ -160,8 +160,9 @@ To sign out every device, revoke the sessions in Zero Trust (Access, Application
 ## Deploy
 
 **Every push to `main` deploys.** The Worker is connected to this repo through Cloudflare Workers Builds, which runs
-`npm run build` and then `npx wrangler deploy` with `wrangler.toml` (D1, Workers AI, the `ACCESS_*` variables, logs
-on). Secrets on the Worker are kept. So `wrangler.toml` must always be the complete production config, and
+`npm run build` (the build, then the unit tests: a failing test stops the deploy) and then `npx wrangler deploy` with
+`wrangler.toml` (D1, Workers AI, the `ACCESS_*` variables, logs on). `.github/workflows/test.yml` runs the same on
+every push and pull request. Secrets on the Worker are kept. So `wrangler.toml` must always be the complete production config, and
 anything pushed to `main` goes live within a few minutes.
 
 Schema changes are not part of a deploy: run `npx wrangler d1 execute weekly-notes --remote --file schema.sql`

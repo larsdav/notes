@@ -6,7 +6,7 @@
   "description": "Private single-user notes for therapy prep and summaries (Cloudflare Worker + D1 + Workers AI)",
   "scripts": {
     "icons": "python3 scripts/make-icons.py",
-    "build": "node scripts/build.mjs",
+    "build": "node scripts/build.mjs && npm test",
     "dev": "node scripts/build.mjs && wrangler dev --config wrangler.local.toml",
     "test": "node --test test/logic.test.mjs test/access.test.mjs",
     "test:api": "node test/api.mjs",
