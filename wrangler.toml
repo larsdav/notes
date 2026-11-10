@@ -48,8 +48,8 @@ ACCESS_TEAM_DOMAIN = "therealdavidlarsen.cloudflareaccess.com"
 ACCESS_AUD = "b8f1db8f680056d6955b44f98ec5eda082c8e481d2c78184840ceda100ae9618"
 # Who may use the app (comma-separated). The Access policy "Only David" must allow them too.
 ACCESS_EMAILS = "therealdavidlarsen@gmail.com"
-# The AI connection (/mcp, README "AI connection"): the AUD tag of its own Access application. Until this is set, /mcp
-# answers 404. Even when set, nothing is readable until the switch in Settings is turned on.
-# ACCESS_MCP_AUD = ""
+# The AI connection (/mcp, README "AI connection"): the AUD tag of its own Access application, "Notes: AI connection".
+# Without it /mcp answers 404. Nothing is readable until the switch in Settings is turned on.
+ACCESS_MCP_AUD = "9bbfeaf91f26774dfaab324dbf8fea7c7324b5ec3f79af2661eecb07f4770694"
 MAIL_FROM = "notes@predigg.com"
 APP_URL = "https://weekly-notes.therealdavidlarsen.workers.dev"

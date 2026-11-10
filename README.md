@@ -150,27 +150,26 @@ OAuth sign-in for the assistant ([Managed OAuth](https://developers.cloudflare.c
 the Worker then checks the Access token exactly as it does for the app, but for that audience, and only for a person
 in `ACCESS_EMAILS` (never a service token). The two sides are separate: the app's sign-in can't call `/mcp`, and the
 assistant's token can't open the page, `/api/` or the export. A request with another site's `Origin` is refused, so a
-web page can't use your sign-in. Until `ACCESS_MCP_AUD` is set, `/mcp` answers 404.
+web page can't use your sign-in. Without `ACCESS_MCP_AUD`, `/mcp` answers 404.
 
-**Setting it up** (not done yet; nothing below is live until these steps are taken)
+**How it is set up**
 
-1. Zero Trust → Access controls → Applications → add a **self-hosted** application "Notes: AI connection" with these
-   destinations on `weekly-notes.therealdavidlarsen.workers.dev`: `/mcp`, `/.well-known/oauth-authorization-server`,
-   `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/*` (the same paths as the
-   "Health: Claude connector" application). Policy: allow only your email, as in **Only David**.
-2. In its **Advanced settings**, turn on **Managed OAuth** and add `https://claude.ai/api/mcp/auth_callback` to
-   **Allowed redirect URIs**. A short access token lifetime (15 minutes) with a longer grant (for example 30 days) is fine.
-3. Copy the application's **AUD tag** into `ACCESS_MCP_AUD` in `wrangler.toml` `[vars]` and push to `main`.
-4. In Claude: Customize → Connectors → Add custom connector, URL `https://weekly-notes.therealdavidlarsen.workers.dev/mcp`.
+- Zero Trust → Access controls → Applications → **Notes: AI connection**, a self-hosted application on
+  `weekly-notes.therealdavidlarsen.workers.dev` covering `/mcp`, `/.well-known/oauth-authorization-server`,
+  `/.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/*`. Policy **Only David** (one
+  email, one-time PIN), the same as the Notes application.
+- **Managed OAuth** is on for it: access tokens last 15 minutes, the grant 30 days, and the only allowed redirect URI
+  is `https://claude.ai/api/mcp/auth_callback`. To connect another assistant, add its callback URL there.
+- Its AUD tag is `ACCESS_MCP_AUD` in `wrangler.toml` `[vars]`.
+
+**Connecting Claude**
+
+1. In Claude: Customize → Connectors → Add custom connector, URL `https://weekly-notes.therealdavidlarsen.workers.dev/mcp`.
    Connect, and sign in with the emailed code.
-5. In Notes: Settings → AI connection → turn it on.
+2. In Notes: Settings → AI connection → turn it on.
 
 To cut it off: turn the switch off (instant), disconnect the connector in Claude, or revoke the application's tokens
 in Zero Trust.
-
-Step 1 hasn't been tried on this app yet. If Access doesn't serve its OAuth discovery for a path-only application,
-the fallback is to turn on Managed OAuth on the **Notes** application itself and set `ACCESS_MCP_AUD` to the same
-value as `ACCESS_AUD`; that works, but the assistant's token is then also a valid sign-in for the rest of the app.
 
 ## Automatic backup and the session reminder
 
