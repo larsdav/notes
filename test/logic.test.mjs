@@ -268,3 +268,31 @@ test('restore: a backup is checked row by row, bad rows are counted and dropped'
   assert.equal(b.notes[0].starred, 1);
   assert.equal(b.items[0].private, 0);
 });
+
+import { sessionReminder, backupName, isBackupName, dowOf } from '../src/logic.js';
+test('reminder the evening before a session: says there is one and how much is waiting, never what was written', () => {
+  const notes = [
+    { id: 1, text: 'SECRET topic about work', starred: 1, private: 0, covered_at: null, created_at: 1 },
+    { id: 2, text: 'another SECRET', starred: 0, private: 1, covered_at: null, created_at: 2 },
+    { id: 3, text: 'done', starred: 1, private: 0, covered_at: 5, created_at: 3 },
+  ];
+  const sessions = [{ id: 7, date: '2026-11-11', discussed: '' }, { id: 6, date: '2026-11-04', discussed: 'SECRET talk' }];
+  const items = [{ id: 1, session_id: 6, kind: 'homework', text: 'SECRET homework', done: 0 }, { id: 2, session_id: 6, kind: 'homework', text: 'x', done: 1 }];
+  const m = sessionReminder(notes, sessions, items, '2026-11-10', 'https://notes.example');
+  assert.equal(m.for, '2026-11-11');
+  assert.equal(m.subject, 'Notes: a session tomorrow');
+  assert.match(m.text, /Waiting in Notes: 2 open topics \(1 starred\) and 1 homework item\./);
+  assert.match(m.html, /https:\/\/notes\.example/);
+  for (const out of [m.subject, m.text, m.html]) assert.equal(/SECRET|therap/i.test(out), false);
+  // not the evening before: nothing
+  assert.equal(sessionReminder(notes, sessions, items, '2026-11-09'), null);
+  assert.equal(sessionReminder(notes, sessions, items, '2026-11-11'), null);
+  assert.equal(sessionReminder([], [], [], '2026-11-10'), null);
+  assert.match(sessionReminder([], [{ id: 1, date: '2026-11-11', discussed: '' }], [], '2026-11-10').text, /Nothing is waiting in Notes yet\./);
+});
+test('backup names and weekdays', () => {
+  assert.equal(backupName('2026-11-08'), 'notes-backup-2026-11-08.json');
+  assert.ok(isBackupName('notes-backup-2026-11-08.json'));
+  for (const bad of ['notes-backup-2026-11-08.json.bak', '../notes-backup-2026-11-08.json', 'x', 5]) assert.equal(isBackupName(bad), false);
+  assert.equal(dowOf('2026-11-08'), 0); assert.equal(dowOf('2026-11-10'), 2);
+});

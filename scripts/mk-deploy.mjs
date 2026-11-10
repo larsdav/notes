@@ -16,12 +16,14 @@ if (cmd === 'schema') {
   return { ok: r.success, objects: t.result[0].results.map((x) => x.name) }; }`);
 } else if (cmd === 'deploy') {
   const script = readFileSync(root + 'dist/worker.js', 'utf8');
+  const toml = readFileSync(root + 'wrangler.toml', 'utf8'); // the R2 bucket, the email binding and the cron are read from it, so the two stay in step
+  const crons = [...toml.matchAll(/crons = \[([^\]]*)\]/g)].flatMap((m) => JSON.parse(`[${m[1]}]`)).map((cron) => ({ cron }));
   // The ACCESS_* variables come from [vars] in wrangler.toml (an environment variable of the same name overrides one).
   const tomlVars = Object.fromEntries([...(readFileSync(root + 'wrangler.toml', 'utf8').split(/^\[vars\]$/m)[1] || '').split(/^\[/m)[0].matchAll(/^([A-Z_]+)\s*=\s*"([^"]*)"/gm)].map((m) => [m[1], m[2]]));
-  const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS'].map((k) => [k, process.env[k] || tomlVars[k]]).filter(([, v]) => v).map(([name, text]) => ({ type: 'plain_text', name, text }));
+  const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS', 'MAIL_FROM', 'APP_URL'].map((k) => [k, process.env[k] || tomlVars[k]]).filter(([, v]) => v).map(([name, text]) => ({ type: 'plain_text', name, text }));
   for (const k of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS']) if (!vars.some((v) => v.name === k)) throw new Error(`missing ${k} in wrangler.toml [vars]`);
   console.log('access:', vars.map((v) => `${v.name}=${v.text.slice(0, 24)}`).join(' '));
-  const metadata = { main_module: 'worker.js', compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } } };
+  const metadata = { main_module: 'worker.js', compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, { type: 'r2_bucket', name: 'BACKUPS', bucket_name: toml.match(/bucket_name = "([^"]+)"/)[1] }, { type: 'send_email', name: 'EMAIL', allowed_destination_addresses: JSON.parse(toml.match(/allowed_destination_addresses = (\[[^\]]*\])/)[1]) }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } } };
   writeFileSync(`${dir}/deploy.js`, `async () => {
 const script = ${JSON.stringify(script)};
 const metadata = ${JSON.stringify(metadata)};
@@ -29,7 +31,8 @@ const b = "----WN" + Date.now();
 const body = ["--"+b, 'Content-Disposition: form-data; name="metadata"', "Content-Type: application/json", "", JSON.stringify(metadata), "--"+b, 'Content-Disposition: form-data; name="worker.js"; filename="worker.js"', "Content-Type: application/javascript+module", "", script, "--"+b+"--", ""].join("\\r\\n");
 const up = await cloudflare.request({ method: "PUT", path: \`/accounts/\${accountId}/workers/scripts/${NAME}\`, body, contentType: "multipart/form-data; boundary=" + b, rawBody: true });
 const sub = await cloudflare.request({ method: "POST", path: \`/accounts/\${accountId}/workers/scripts/${NAME}/subdomain\`, body: { enabled: true, previews_enabled: false } });
-return { uploaded: up.success, etag: up.result && up.result.etag, subdomain: sub.result };
+const cron = await cloudflare.request({ method: "PUT", path: \`/accounts/\${accountId}/workers/scripts/${NAME}/schedules\`, body: ${JSON.stringify(crons)} });
+return { uploaded: up.success, etag: up.result && up.result.etag, subdomain: sub.result, schedules: cron.result };
 }`);
 } else if (cmd === 'sql') {
   writeFileSync(`${dir}/sql.js`, `async () => { const o = []; for (const sql of ${JSON.stringify(rest)}) { const r = await cloudflare.request({ method: 'POST', path: \`/accounts/\${accountId}/d1/database/${DB}/query\`, body: { sql } }); o.push({ sql: sql.slice(0, 80), rows: r.result[0].results.slice(0, 20), changes: r.result[0].meta.changes, written: r.result[0].meta.rows_written }); } return o; }`);

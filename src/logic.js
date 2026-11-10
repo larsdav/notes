@@ -286,3 +286,30 @@ export function cleanBackup(data) {
   if (REPEATS.map(String).includes(st.repeat_every)) out.settings.repeat_every = st.repeat_every;
   return out;
 }
+
+// ---------- weekly backup, evening-before reminder ----------
+export const BACKUPS_KEPT = 12;
+export const backupName = (day) => `notes-backup-${day}.json`;
+export const isBackupName = (s) => typeof s === 'string' && /^notes-backup-\d{4}-\d{2}-\d{2}\.json$/.test(s);
+/** 0 = Sunday ... 6 = Saturday for a "YYYY-MM-DD" day. */
+export const dowOf = (day) => new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10))).getUTCDay();
+
+/**
+ * The email sent the evening before a session, or null when there is no session tomorrow. It says that there is a
+ * session and how much is waiting, and nothing more: no note text, no topics, no therapist's name. Email is not
+ * private the way the app is.
+ */
+export function sessionReminder(notes, sessions, items, today, appUrl = '') {
+  const next = nextSession(sessions, items, today);
+  if (!next || next.date !== addDays(today, 1)) return null;
+  const open = notes.filter((n) => !n.covered_at);
+  const starred = open.filter((n) => n.starred).length;
+  const homework = items.filter((i) => i.kind === 'homework' && !i.done).length;
+  const n = (k, one, many) => `${k} ${k === 1 ? one : many}`;
+  const waiting = [open.length ? `${n(open.length, 'open topic', 'open topics')}${starred ? ` (${starred} starred)` : ''}` : '', homework ? n(homework, 'homework item', 'homework items') : ''].filter(Boolean);
+  const line = waiting.length ? `Waiting in Notes: ${waiting.join(' and ')}.` : 'Nothing is waiting in Notes yet.';
+  const text = ['You have a session tomorrow.', line, 'A few minutes with the prep sheet tonight can help.', appUrl, '', 'Turn this reminder off in Notes under Settings.'].filter((l) => l !== null).join('\n');
+  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const html = `<div style="font:16px/1.5 system-ui,-apple-system,sans-serif;color:#1f2933;max-width:520px"><p>You have a session tomorrow.</p><p>${esc(line)}</p><p>A few minutes with the prep sheet tonight can help.</p>${appUrl ? `<p><a href="${esc(appUrl)}">Open Notes</a></p>` : ''}<p style="color:#6b7280;font-size:13px">Turn this reminder off in Notes under Settings.</p></div>`;
+  return { for: next.date, subject: 'Notes: a session tomorrow', text, html };
+}

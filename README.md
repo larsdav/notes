@@ -113,6 +113,18 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   on the server before the prompt is built. The prompt tells the model to use only facts from the notes, never
   diagnose, and only ask for support if the notes do. Mood check-ins are never part of the prompt.
 
+## Automatic backup and the session reminder
+
+- **Weekly backup:** every Sunday the daily job writes the same file as *Download my data* to the private R2 bucket
+  `weekly-notes-backups` as `notes-backup-YYYY-MM-DD.json` and keeps the newest 12. Settings → Backup → *Saved copies*
+  lists them with a download each, and *Save a copy now*. The files are only reachable through the app, behind Access.
+  To bring one back, download it and use *Restore from a backup* (it only adds what's missing).
+- **Session reminder:** the evening before a session (the daily job runs at 00:00 UTC: 6 pm Central in winter, 7 pm in
+  summer) an email says there is a session tomorrow and how many topics and homework items are waiting. It never
+  contains anything you wrote, and not the therapist's name: email isn't private the way the app is. One per session;
+  on by default, with a switch and *Send a test email* under Settings. It goes through Cloudflare Email Routing to the
+  first `ACCESS_EMAILS` address (which must be a verified destination there), from `MAIL_FROM`.
+
 ## Develop and test
 
 ```sh

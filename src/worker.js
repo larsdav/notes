@@ -1,11 +1,12 @@
 // Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user, signed in through Cloudflare Access.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, LIM, dayOf, validDay, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup } from './logic.js';
+import { TZ, LIM, dayOf, validDay, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, dowOf, sessionReminder } from './logic.js';
 import { teamIssuer, listOf, keyStore, verifyAccess } from './access.js';
 
 const AI_MODEL = '@cf/openai/gpt-oss-120b';
 const DRAFTS_PER_DAY = 20;
 const VERSIONS_KEPT = 10;                           // earlier summaries per session
+const MAIL_FROM = 'notes@predigg.com';
 
 // ---------- headers ----------
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
@@ -128,7 +129,8 @@ async function state(env) {
   const u = await env.DB.prepare('SELECT drafts FROM ai_usage WHERE day = ?').bind(today).first();
   return {
     tz: TZ, now, today,
-    settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0 },
+    settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0, remind: d.settings.remind !== '0' },
+    features: { email: !!env.EMAIL, backups: !!env.BACKUPS },
     notes: d.notes, sessions: d.sessions, items: d.items, moods: d.moods,
     week: weekView(d.notes, d.sessions, d.items, today),
     insights: insights(d.moods, d.notes, d.sessions, today),
@@ -214,6 +216,53 @@ async function restore(env, body) {
   return json({ ok: true, added, alreadyHere: rows.reduce((t, k) => t + groups[k].length, 0) - new_, skippedBad: b.bad });
 }
 
+// ---------- weekly backup (R2) and the evening-before reminder (email), from the daily cron ----------
+async function exportData(env, now) {
+  const d = await loadAll(env, true);
+  const v = await env.DB.prepare('SELECT id, session_id, text, tone, created_at FROM summary_versions ORDER BY id').all();
+  return { app: 'Notes', exported_at: new Date(now).toISOString(), tz: TZ, settings: d.settings, notes: d.notes, sessions: d.sessions, items: d.items, mood_checkins: d.moods, summary_versions: v.results };
+}
+/** Newest first: [{ name, day, size }]. */
+async function listBackups(env) {
+  if (!env.BACKUPS) return [];
+  const { objects } = await env.BACKUPS.list({ prefix: 'notes-backup-' });
+  return objects.filter((o) => isBackupName(o.key)).map((o) => ({ name: o.key, day: o.key.slice(13, 23), size: o.size })).sort((a, b) => (a.name < b.name ? 1 : -1));
+}
+/** Writes today's copy (the same file as "Download my data"; a second one the same day replaces it) and keeps the newest BACKUPS_KEPT. */
+async function saveBackup(env, now) {
+  const name = backupName(dayOf(now)), body = JSON.stringify(await exportData(env, now));
+  await env.BACKUPS.put(name, body, { httpMetadata: { contentType: 'application/json; charset=utf-8' } });
+  const old = (await listBackups(env)).slice(BACKUPS_KEPT).map((b) => b.name);
+  if (old.length) await env.BACKUPS.delete(old);
+  return { name, size: body.length };
+}
+const mailTo = (env) => listOf(env.ACCESS_EMAILS)[0] || '';
+async function sendMail(env, mail) {
+  const to = mailTo(env);
+  if (!to) throw new Error('no address');
+  await env.EMAIL.send({ to, from: { email: env.MAIL_FROM || MAIL_FROM, name: 'Notes' }, subject: mail.subject, text: mail.text, html: mail.html });
+}
+/** Once a day (early evening, Central). Logs what it did, never what the notes say. */
+async function daily(env, now = Date.now()) {
+  const today = dayOf(now), done = [];
+  if (env.BACKUPS && dowOf(today) === 0) {
+    try { const b = await saveBackup(env, now); done.push('backup ' + b.name); } catch (err) { console.error('backup failed', err && err.name); done.push('backup failed'); }
+  }
+  if (env.EMAIL) {
+    try {
+      const d = await loadAll(env);
+      const mail = d.settings.remind !== '0' ? sessionReminder(d.notes, d.sessions, d.items, today, env.APP_URL || '') : null;
+      // one reminder per session date: the marker is written only once the email has gone
+      if (mail && d.settings.reminded_for !== mail.for) {
+        await sendMail(env, mail);
+        await env.DB.prepare("INSERT INTO settings (key, value) VALUES ('reminded_for', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(mail.for).run();
+        done.push('reminder');
+      }
+    } catch (err) { console.error('reminder failed', err && err.name); done.push('reminder failed'); }
+  }
+  return done;
+}
+
 // ---------- router ----------
 async function api(request, env, url, user) {
   const p = url.pathname, m = request.method;
@@ -228,23 +277,42 @@ async function api(request, env, url, user) {
   if (p === '/api/settings' && m === 'PUT') {
     const set = [];
     if (has(body, 'therapist')) { const t = str(body.therapist, LIM.therapist); if (t == null) return json({ error: 'Nothing to save.' }, 400); set.push(['therapist', t.trim()]); }
+    if (has(body, 'remind')) set.push(['remind', body.remind ? '1' : '0']);
     if (has(body, 'repeat_every')) { if (!REPEATS.includes(body.repeat_every)) return json({ error: 'Pick how often sessions repeat.' }, 400); set.push(['repeat_every', String(body.repeat_every)]); }
     if (!set.length) return json({ error: 'Nothing to save.' }, 400);
     await env.DB.batch([
       ...set.map(([k, v]) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, v)),
       ...(has(body, 'repeat_every') ? [env.DB.prepare("DELETE FROM settings WHERE key = 'repeat_made'")] : []), // a new schedule starts fresh
     ]);
-    return json({ ok: true, ...Object.fromEntries(set.map(([k, v]) => [k, k === 'repeat_every' ? Number(v) : v])) });
+    return json({ ok: true, ...Object.fromEntries(set.map(([k, v]) => [k, k === 'repeat_every' ? Number(v) : k === 'remind' ? v === '1' : v])) });
   }
   if (p === '/api/prep' && m === 'GET') {
     const d = await loadAll(env);
     return json(prepSheet(d.notes, d.sessions, d.items, dayOf(now), d.settings.therapist || '', d.moods));
   }
   if (p === '/api/export' && m === 'GET') {
-    const d = await loadAll(env, true);
-    const v = await env.DB.prepare('SELECT id, session_id, text, tone, created_at FROM summary_versions ORDER BY id').all();
-    const stamp = dayOf(now);
-    return json({ app: 'Notes', exported_at: new Date(now).toISOString(), tz: TZ, settings: d.settings, notes: d.notes, sessions: d.sessions, items: d.items, mood_checkins: d.moods, summary_versions: v.results }, 200, { 'content-disposition': `attachment; filename="notes-backup-${stamp}.json"` });
+    return json(await exportData(env, now), 200, { 'content-disposition': `attachment; filename="${backupName(dayOf(now))}"` });
+  }
+  // the weekly copies in R2: list them, make one now, download one by its exact name
+  if (p === '/api/backups' && m === 'GET') return json({ available: !!env.BACKUPS, kept: BACKUPS_KEPT, backups: await listBackups(env) });
+  if (p === '/api/backups' && m === 'POST') {
+    if (!env.BACKUPS) return json({ error: 'Automatic backups are not set up here.' }, 503);
+    const made = await saveBackup(env, now);
+    return json({ ok: true, ...made, backups: await listBackups(env) });
+  }
+  const bm = p.match(/^\/api\/backups\/([\w.-]{1,40})$/);
+  if (bm && m === 'GET') {
+    const o = isBackupName(bm[1]) && env.BACKUPS ? await env.BACKUPS.get(bm[1]) : null;
+    if (!o) return json({ error: 'Not found' }, 404);
+    return new Response(o.body, { headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="${bm[1]}"` } });
+  }
+  if (p === '/api/remind/test' && m === 'POST') {
+    if (!env.EMAIL) return json({ error: 'Email is not set up here.' }, 503);
+    // sends tomorrow's reminder as it would read; with no session tomorrow, a short note that says so
+    const d = await loadAll(env);
+    const mail = sessionReminder(d.notes, d.sessions, d.items, dayOf(now), env.APP_URL || url.origin) || { subject: 'Notes: test reminder', text: `Reminders work. There is no session tomorrow, so this is only a test.\n${env.APP_URL || url.origin}`, html: `<p>Reminders work. There is no session tomorrow, so this is only a test.</p>` };
+    try { await sendMail(env, mail); } catch (err) { console.error('reminder test', err && err.name); return json({ error: "The email couldn't be sent. Check Email Routing in Cloudflare." }, 502); }
+    return json({ ok: true, to: mailTo(env).replace(/^(.).*@/, '$1***@') });
   }
   if (p === '/api/import' && m === 'POST') return restore(env, body);
 
@@ -391,6 +459,9 @@ async function api(request, env, url, user) {
 }
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(daily(env).then((done) => console.log(JSON.stringify({ event: 'daily_job', done }))).catch((err) => console.error('daily job', err && err.name)));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     try {

@@ -275,6 +275,25 @@ if (phase === 'draft') {
   for (const id of [topic, secret]) await req('/api/notes/' + id, { method: 'DELETE', auth: c });
 }
 
+if (phase === 'features') {
+  // weekly copies in R2 and the reminder setting (local: R2 and email are simulated by wrangler dev)
+  const c = await authHeaders();
+  const st = (await req('/api/state', { auth: c })).data;
+  ok(st.settings.remind === true && st.features && st.features.backups === true, 'reminder is on by default; backups are available', JSON.stringify(st.features));
+  const off = await req('/api/settings', { method: 'PUT', auth: c, body: { remind: false } });
+  ok(off.status === 200 && off.data.remind === false && (await req('/api/state', { auth: c })).data.settings.remind === false, 'reminder can be turned off');
+  await req('/api/settings', { method: 'PUT', auth: c, body: { remind: true } });
+  const made = await req('/api/backups', { method: 'POST', auth: c, body: {} });
+  ok(made.status === 200 && /^notes-backup-\d{4}-\d{2}-\d{2}\.json$/.test(made.data.name), 'save a copy now', made.text.slice(0, 120));
+  const list = await req('/api/backups', { auth: c });
+  ok(list.data.backups.some((b) => b.name === made.data.name && b.size > 50 && b.day === made.data.name.slice(13, 23)), 'the copy is listed');
+  const file = await req('/api/backups/' + made.data.name, { auth: c });
+  ok(file.status === 200 && file.data.app === 'Notes' && /attachment/.test(file.headers.get('content-disposition')), 'and downloads as a Notes backup');
+  for (const bad of ['notes-backup-2026-11-10.json.x', 'x.json', '..%2Fx']) ok((await req('/api/backups/' + bad, { auth: c })).status === 404, 'other names are not found: ' + bad);
+  ok(refused((await req('/api/backups')).status), 'signed out: no list');
+  ok((await req('/api/backups', { method: 'POST', headers: { ...c, 'content-type': 'application/json' }, body: {} })).status === 403, 'saving a copy needs the app header (CSRF)');
+}
+
 console.log(results.join('\n'));
 console.log(`\n${phase}: ${pass} passed, ${fail} failed (${t0.toISOString()} -> ${new Date().toISOString()})`);
 process.exit(fail ? 1 : 0);

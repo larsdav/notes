@@ -668,7 +668,13 @@ function renderSettings() {
       <div class="row"><button class="btn" id="lock2">Sign out</button></div></div>
     <div class="card"><h3>Backup</h3><p class="muted small">Download everything (notes, sessions, takeaways, homework, summaries, check-ins) as a JSON file. Keep it somewhere private.</p>
       <div class="row"><a class="btn" id="exportBtn" href="/api/export" download>Download my data</a><label class="btn" for="restoreFile">Restore from a backup</label><input type="file" id="restoreFile" accept="application/json,.json" hidden></div>
-      <p class="muted small">Restoring only adds back what's missing. Nothing already in the app is changed or removed.</p></div>
+      <p class="muted small">Restoring only adds back what's missing. Nothing already in the app is changed or removed.</p>
+      ${S.features && S.features.backups ? `<p class="muted small">A copy is also saved automatically every Sunday (the last 12 are kept, in your own private Cloudflare storage).</p>
+      <div class="row"><button class="btn" id="showBackups">Saved copies</button></div><div id="backupList" hidden></div>` : ''}</div>
+    ${S.features && S.features.email ? `<div class="card"><h3>Session reminder</h3>
+      <label class="check"><input type="checkbox" id="remind" ${S.settings.remind ? 'checked' : ''}> Email me the evening before a session</label>
+      <p class="muted small">It only says that you have a session tomorrow and how many topics are waiting. It never includes anything you wrote. Sent to ${signedInAs ? `<b>${esc(signedInAs)}</b>` : 'your sign-in address'}.</p>
+      <div class="row"><button class="btn" id="testRemind">Send a test email</button></div></div>` : ''}
     <div class="card"><h3>Privacy</h3><p class="muted small">Only the email addresses allowed in Cloudflare Access can sign in. Notes are stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Check-ins and insights are never sent to the AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else.</p></div>
   </div>`;
   $('#saveTherapist').addEventListener('click', async () => { try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { toast(e.message); } });
@@ -680,6 +686,23 @@ function renderSettings() {
   $$('input[name=repeat]').forEach((r) => r.addEventListener('change', async () => {
     try { await api('/api/settings', { method: 'PUT', body: { repeat_every: +r.value } }); await load(); toast(+r.value ? 'Sessions repeat. The next one is added for you.' : 'Sessions no longer repeat.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
   }));
+  const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+  const drawBackups = (r) => {
+    const el = $('#backupList'); if (!el) return;
+    el.hidden = false;
+    el.innerHTML = `${r.backups.length ? `<ul class="list">${r.backups.map((b) => `<li><div class="body"><div class="txt">${esc(fmtDay(b.day, true))}</div><div class="meta">${esc(kb(b.size))} · <a href="/api/backups/${encodeURIComponent(b.name)}" download>Download</a></div></div></li>`).join('')}</ul>` : '<p class="empty">No copies yet. The first is saved on Sunday.</p>'}
+      <div class="row"><button class="btn" id="backupNow">Save a copy now</button></div>
+      <p class="muted small">To bring one back, download it, then use "Restore from a backup".</p>`;
+    $('#backupNow').addEventListener('click', async () => { try { drawBackups(await api('/api/backups', { method: 'POST' })); toast('Saved a copy.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
+  };
+  if ($('#showBackups')) $('#showBackups').addEventListener('click', async () => { try { drawBackups(await api('/api/backups')); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
+  if ($('#remind')) $('#remind').addEventListener('change', async (e) => {
+    try { await api('/api/settings', { method: 'PUT', body: { remind: e.target.checked } }); S.settings.remind = e.target.checked; toast(e.target.checked ? 'You\'ll get an email the evening before a session.' : 'Reminders are off.'); }
+    catch (err) { e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); }
+  });
+  if ($('#testRemind')) $('#testRemind').addEventListener('click', async () => {
+    try { const r = await api('/api/remind/test', { method: 'POST' }); toast(`Sent to ${r.to}. Check your inbox.`); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+  });
   $('#restoreFile').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
     if (!f) return;
