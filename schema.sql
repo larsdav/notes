@@ -1,10 +1,12 @@
 -- Notes schema (Cloudflare D1 / SQLite). Single user.
+-- `notes` holds the journal entries. An entry's day is the America/Chicago day of created_at (a back-dated entry gets a
+-- created_at on that day). Its optional mood and tags are in entry_mood and entry_tags below.
 CREATE TABLE IF NOT EXISTS notes (
   id INTEGER PRIMARY KEY,
   text TEXT NOT NULL,
   starred INTEGER NOT NULL DEFAULT 0,        -- "bring to session"
   private INTEGER NOT NULL DEFAULT 0,        -- never sent to any AI (summary draft or /mcp), never on the prep sheet
-  covered_at INTEGER,                        -- epoch ms; NULL = open (carries over)
+  covered_at INTEGER,                        -- epoch ms it was checked off in a session; NULL = not yet (still a topic while starred)
   covered_session_id INTEGER,                -- therapy_sessions.id it was covered in (optional)
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
@@ -41,7 +43,12 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) 
 -- AI drafts per Chicago day (cap 20) and the neurons they reported.
 CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, drafts INTEGER NOT NULL DEFAULT 0, neurons REAL NOT NULL DEFAULT 0) WITHOUT ROWID;
 
--- Mood check-ins (1-5). Daily ones have no session; before/after ones attach to a session (one per phase).
+-- Optional mood (1-5) and tags on a journal entry. The Worker also creates these two itself if they are missing.
+CREATE TABLE IF NOT EXISTS entry_mood (note_id INTEGER PRIMARY KEY, score INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS entry_tags (note_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag)) WITHOUT ROWID;
+
+-- Mood check-ins (1-5). The app no longer adds daily ones (mood is part of an entry now); the old ones stay and show
+-- in the journal on their day. Daily ones have no session; before/after ones attach to a session (one per phase).
 -- Never part of the summary draft; private ones are also left off the prep sheet and out of the AI connection (/mcp).
 CREATE TABLE IF NOT EXISTS mood_checkins (
   id INTEGER PRIMARY KEY,

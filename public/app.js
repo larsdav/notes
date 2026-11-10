@@ -8,14 +8,15 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const LOCK_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>';
 const AI_POLICY = 'https://developers.cloudflare.com/workers-ai/platform/data-usage/';
 let S = null;                 // last /api/state
-let tab = 'home';
+let tab = 'today';
 let openSessionId = null;     // session detail being viewed
-let editingNote = null;       // note id being edited inline
+let editingNote = null;       // entry id being edited inline
+let journalMonth = null;      // 'YYYY-MM' shown in Journal (null = this month)
+let journalDay = null;        // one day picked in the calendar (null = the whole month)
 let signedInAs = null;          // email from Cloudflare Access
 const exclusions = new Map(); // session id -> Set of keys left out of the next AI draft ('d', 'i:<id>', 'n:<id>')
 const tones = new Map();      // session id -> tone
-const drafts = new Map();     // unsent text in check-in / prompt boxes, kept across re-renders (memory only)
-let homeMood = null;          // score picked on Home but not saved yet
+const drafts = new Map();     // unsent text in prompt boxes, kept across re-renders (memory only)
 let insightRange = 30;        // days shown in the mood chart (0 = all)
 const MOOD = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
 const MOOD_TAGS = ['sleep', 'work', 'family', 'relationship', 'health', 'money', 'friends', 'exercise']; // same list as src/logic.js
@@ -49,6 +50,10 @@ const dayDiff = (a, b) => Math.round((dayDate(a) - dayDate(b)) / 864e5);
 const addDay = (d, k) => new Date(dayDate(d).getTime() + k * 864e5).toISOString().slice(0, 10);
 const mdFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
 const fmtMD = (d) => mdFmt.format(dayDate(d));
+const dayKeyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const dayOf = (ms) => dayKeyFmt.format(new Date(ms)); // Chicago day 'YYYY-MM-DD'
+const timeFmt = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
+const monthFmt = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
 const fmtStamp = (ms) => stampFmt.format(new Date(ms)).replace(/, (\d+:\d\d)/, ' · $1');
 function fmtDay(d, long) {
   const n = dayDiff(d, S.today);
@@ -86,15 +91,14 @@ const flushAll = () => Promise.all([...[...savers].map((s) => s.flush()), ...inf
 // (never on the device) and are saved after you sign back in. Signing out with everything saved clears all of it.
 function wipe(keep) {
   S = null;
-  for (const id of ['home', 'sessions', 'insights', 'settings']) $('#tab-' + id).innerHTML = '';
-  $('#weekList').innerHTML = '';
+  for (const id of ['journal', 'sessions', 'insights', 'settings']) $('#tab-' + id).innerHTML = '';
+  $('#todayHead').innerHTML = ''; $('#todayBelow').innerHTML = '';
   closePrep(); closeSearch();
   for (const d of doomed.values()) clearTimeout(d.timer);
   doomed.clear(); // not deleted on the server yet, so they come back
   if (keep) return;
-  openSessionId = null; editingNote = null; exclusions.clear(); drafts.clear(); homeMood = null;
-  $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
-  composeId = null; composeFlags = {};
+  openSessionId = null; editingNote = null; journalMonth = null; journalDay = null; exclusions.clear(); drafts.clear();
+  resetComposer();
 }
 function showLogin(msg, keep) {
   wipe(keep || savers.size > 0);
@@ -143,9 +147,12 @@ async function load() {
   $('#login').hidden = true; $('#app').hidden = false;
   render();
 }
-function render() { renderHome(); renderWeek(); renderSessions(); renderInsights(); renderSettings(); }
+function render() { renderToday(); renderJournal(); renderSessions(); renderInsights(); renderSettings(); }
+const renderEntries = () => { renderToday(); renderJournal(); };
 const sessionById = (id) => S.sessions.find((s) => s.id === id);
 const openHomework = () => S.items.filter((i) => i.kind === 'homework' && !i.done);
+const topics = () => S.notes.filter((n) => n.starred && !n.covered_at).sort((a, b) => a.created_at - b.created_at);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 
 function go(t) {
   tab = t;
@@ -156,6 +163,7 @@ function go(t) {
 $$('#tabs button').forEach((b) => b.addEventListener('click', async () => {
   await flushAll();
   if (b.dataset.tab === 'sessions' && tab === 'sessions') { openSessionId = null; renderSessions(); }
+  if (b.dataset.tab === 'journal' && tab === 'journal') { journalMonth = null; journalDay = null; renderJournal(); }
   go(b.dataset.tab);
 }));
 
@@ -163,72 +171,35 @@ function greeting() {
   const h = +hourFmt.format(new Date());
   return h < 5 ? 'Hello' : h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
 }
-function renderHome() {
-  const w = S.week, hw = openHomework();
-  const starred = [...w.fresh, ...w.carried].filter((n) => n.starred);
-  const openCount = w.fresh.length + w.carried.length;
-  const next = w.nextSession;
-  const therapist = S.settings.therapist;
-  const st = S.insights.streak;
-  const todays = S.moods.filter((m) => m.day === S.today);
+// ---------- Today: the page you write on ----------
+function renderToday() {
+  const next = S.nextSession, hw = openHomework().length, tp = topics().length;
   const soon = next && dayDiff(next.date, S.today) >= 0 && dayDiff(next.date, S.today) <= 1;
-  const prepNudge = soon && !S.moods.some((m) => m.session_id === next.id && m.phase === 'before');
-  $('#tab-home').innerHTML = `
-    <div class="hello"><h2>${greeting()}, David</h2>
-      <p class="muted" id="nextLine">${next ? `Next session: ${esc(fmtDay(next.date, true))}${therapist ? ` with ${esc(therapist)}` : ''}` : 'No upcoming session yet.'}</p></div>
-    ${!st.checkedInToday ? `<div class="nudge" id="nudgeCheckin"><p>Check in today${st.current && !st.today ? ` <span class="muted small">and keep your ${st.current}-day streak going</span>` : ''}</p><button class="btn sm" id="nudgeCheckinBtn">Check in</button></div>` : ''}
-    ${prepNudge ? `<div class="nudge" id="nudgePrep"><p>Your session is ${dayDiff(next.date, S.today) === 0 ? 'today' : 'tomorrow'}. <span class="muted small">A few questions can help you get ready.</span></p><button class="btn sm" id="nudgePrepBtn">Get ready</button></div>` : ''}
-    <div class="actions">
-      <button class="btn primary big" id="homeAdd">Add a note</button>
-      <button class="btn big" id="homePrep">Next session prep</button>
-    </div>
-    <div class="card" id="checkinCard"><div class="row-sb"><h3>How are you today?</h3>${st.current ? `<span class="streak" id="streak">${st.current}-day streak</span>` : ''}</div>
-      ${todays.length ? `<p class="mood-today muted small" id="moodToday">Today: ${todays.map((m) => `${m.score} · ${MOOD[m.score]}${m.phase ? ` (${m.phase} session)` : ''}`).join('; ')}</p>` : '<p class="mood-today muted small">Tap a number. A one-line note is optional.</p>'}
-      ${moodButtons(homeMood, 'mood')}
-      <div class="tags" role="group" aria-label="Tags (optional)">${MOOD_TAGS.map((t) => `<label class="pill sm"><input type="checkbox" data-tag="${t}" data-draft="home:tag:${t}"> <span>${cap(t)}</span></label>`).join('')}</div>
-      <div class="add-row"><input type="text" id="moodNote" data-draft="home:moodNote" maxlength="200" enterkeyhint="done" placeholder="One line about it (optional)" aria-label="Check-in note"><button class="btn primary" id="moodSave" ${homeMood ? '' : 'disabled'}>Save</button></div>
-      <label class="check small"><input type="checkbox" id="moodPrivate" data-draft="home:moodPrivate"> Keep private (left off the prep sheet)</label>
-    </div>
-    <div class="home-grid">
-      <div class="card"><div class="row-sb"><h3>Homework</h3><span class="muted small">${hw.length} open</span></div>
-        ${hw.length ? `<ul class="list" id="homeHw">${hw.map((i) => hwLi(i, true)).join('')}</ul>` : '<p class="empty">Nothing open. Homework from a session shows here until you check it off.</p>'}
-      </div>
-      <div class="card"><div class="row-sb"><h3>Bring to session</h3><span class="muted small">${openCount} open topic${openCount === 1 ? '' : 's'}</span></div>
-        ${starred.length ? `<ul class="list" id="homeStarred">${starred.map((n) => `<li><span class="tag starred" aria-hidden="true">★</span><div class="body"><div class="txt">${esc(n.text)}</div><div class="meta">${esc(fmtStamp(n.created_at))}${n.private ? ' <span class="tag priv">private</span>' : ''}</div></div></li>`).join('')}</ul>` : `<p class="empty">No starred topics yet. Star a note in This week to bring it up.</p>`}
-        <button class="btn ghost sm" id="homeWeek">Open this week</button>
-      </div>
-    </div>`;
-  $('#homeAdd').addEventListener('click', () => { go('week'); $('#compose').focus(); });
-  $('#homePrep').addEventListener('click', openPrep);
-  $('#homeWeek').addEventListener('click', () => go('week'));
-  bindHw($('#tab-home'));
-  const home = $('#tab-home');
-  bindDrafts(home);
-  if ($('#nudgeCheckinBtn')) $('#nudgeCheckinBtn').addEventListener('click', () => { $('#checkinCard').scrollIntoView({ block: 'center' }); const b = $('#checkinCard [data-mood]'); if (b) b.focus(); });
-  if ($('#nudgePrepBtn')) $('#nudgePrepBtn').addEventListener('click', () => { openSessionId = next.id; renderSessions(); go('sessions'); const c = $('#beforeCard'); if (c) c.scrollIntoView({ block: 'start' }); });
-  $$('[data-mood]', home).forEach((b) => b.addEventListener('click', () => {
-    homeMood = +b.dataset.mood;
-    $$('[data-mood]', home).forEach((x) => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', x === b); });
-    $('#moodSave').disabled = false;
-  }));
-  const save = async () => {
-    if (!homeMood) { toast('Tap a number from 1 to 5 first.'); return; }
-    $('#moodSave').disabled = true;
-    try {
-      const tags = $$('[data-tag]', home).filter((c) => c.checked).map((c) => c.dataset.tag);
-      await api('/api/moods', { method: 'POST', body: { score: homeMood, note: $('#moodNote').value, private: $('#moodPrivate').checked, tags } });
-      homeMood = null; drafts.delete('home:moodNote'); drafts.delete('home:moodPrivate'); for (const t of MOOD_TAGS) drafts.delete('home:tag:' + t);
-      toast('Checked in.');
-      await load();
-    } catch (e) { if (e.message !== 'signed out') toast(e.message); const b = $('#moodSave'); if (b) b.disabled = false; }
-  };
-  $('#moodSave').addEventListener('click', save);
-  $('#moodNote').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+  const getReady = soon && !S.moods.some((m) => m.session_id === next.id && m.phase === 'before');
+  const earlier = S.notes.filter((n) => dayOf(n.created_at) === S.today && n.id !== composeId).sort((a, b) => a.created_at - b.created_at);
+  const line = [next ? `${getReady ? 'Session' : 'Next session'} ${fmtDay(next.date).replace(/^(Today|Tomorrow),.*/, (m, w) => w.toLowerCase())}` : '', tp ? plural(tp, 'topic') + ' to bring' : '', hw ? `${hw} homework open` : ''].filter(Boolean);
+  $('#todayHead').innerHTML = `<div class="hello"><h2>${esc(longDayFmt.format(dayDate(S.today)))}</h2><p class="muted">${greeting()}, David</p></div>`;
+  $('#composeDay').max = S.today;
+  $('#todayBelow').innerHTML = `
+    ${line.length ? `<button class="quiet-line" id="sessLine"><span>${esc(line.join(' · '))}${getReady ? ' · <b>Get ready</b>' : ''}</span><span aria-hidden="true">›</span></button>` : ''}
+    ${earlier.length ? `<div class="section-h"><h3>Earlier today</h3></div><div id="todayList">${earlier.map(entryCard).join('')}</div>` : ''}
+    ${S.onThisDay.length ? `<div class="section-h"><h3>On this day</h3></div><div id="onThisDay">${S.onThisDay.map((g) => `<button class="card memory" data-day="${g.day}"><span class="meta">${esc(g.label)} · ${esc(fmtDay(g.day, true))}</span>${g.notes.map((n) => `<span class="txt">${esc(n.text.length > 320 ? n.text.slice(0, 318) + '…' : n.text)}</span>`).join('')}</button>`).join('')}</div>` : ''}`;
+  if ($('#sessLine')) $('#sessLine').addEventListener('click', () => {
+    if (getReady) { openSessionId = next.id; renderSessions(); go('sessions'); const c = $('#beforeCard'); if (c) c.scrollIntoView({ block: 'start' }); } else go('sessions');
+  });
+  $$('#todayList [data-note]').forEach(bindNote);
+  $$('#onThisDay [data-day]').forEach((b) => b.addEventListener('click', () => openDay(b.dataset.day)));
+}
+/** Opens the Journal on one day. */
+function openDay(day, noteId) {
+  journalMonth = day.slice(0, 7); journalDay = day; renderJournal(); go('journal');
+  const card = noteId != null && $(`#tab-journal [data-note="${noteId}"]`);
+  if (card) { card.scrollIntoView({ block: 'center' }); card.classList.add('flash'); setTimeout(() => card.classList.remove('flash'), 1600); }
 }
 function moodButtons(sel, attr, compact) {
   return `<div class="moods${compact ? ' compact' : ''}" role="group" aria-label="Mood from 1 (rough) to 5 (great)">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-${attr}="${n}" class="${sel === n ? 'on' : ''}" aria-pressed="${sel === n}" aria-label="${n}, ${MOOD[n]}"><b>${n}</b><span>${MOOD[n]}</span></button>`).join('')}</div>`;
 }
-// Text typed into check-in and prompt boxes, and their "keep private" boxes, survive re-renders (kept in memory
+// Text typed into prompt boxes, and their "keep private" boxes, survive re-renders (kept in memory
 // only, never on the device). A private box that reset after each add would let the next answer go in un-private.
 function bindDrafts(root) {
   $$('[data-draft]', root).forEach((el) => {
@@ -249,97 +220,163 @@ function bindHw(root) {
   }));
 }
 
-// ---------- This week ----------
-function noteCard(n) {
-  const covered = !!n.covered_at, s = n.covered_session_id && sessionById(n.covered_session_id);
+// ---------- entries ----------
+const moodChip = (score) => `<span class="chip mood">${score} · ${MOOD[score]}</span>`;
+const tagPills = (attr, on) => MOOD_TAGS.map((t) => `<label class="pill sm"><input type="checkbox" data-${attr}="${t}" ${on.includes(t) ? 'checked' : ''}> <span>${cap(t)}</span></label>`).join('');
+function entryCard(n) {
+  const s = n.covered_session_id && sessionById(n.covered_session_id);
   const editing = editingNote === n.id;
-  return `<div class="note-card ${n.starred && !covered ? 'starred' : ''} ${covered ? 'covered' : ''}" data-note="${n.id}">
-    <button class="cover-btn ${covered ? 'on' : ''}" data-act="cover" aria-pressed="${covered}" aria-label="${covered ? 'Mark as not covered' : 'Mark as covered'}" title="${covered ? 'Covered' : 'Check off when covered'}">✓</button>
+  const chips = [n.mood != null ? moodChip(n.mood) : '', ...(n.tags || []).map((t) => `<span class="chip">${cap(t)}</span>`),
+    n.starred ? `<span class="tag starred">★ ${n.covered_at ? 'discussed' + (s ? ' ' + esc(fmtMD(s.date)) : '') : 'for session'}</span>` : '', n.private ? '<span class="tag priv">private</span>' : ''].join('');
+  return `<article class="note-card entry ${n.starred && !n.covered_at ? 'starred' : ''}" data-note="${n.id}">
     <div class="body">
-      ${editing ? `<textarea class="edit" rows="3" maxlength="4000" aria-label="Edit note">${esc(n.text)}</textarea>` : `<div class="txt">${esc(n.text)}</div>`}
-      <div class="meta">Added ${esc(fmtStamp(n.created_at))}${n.updated_at - n.created_at > 120e3 ? ' · edited' : ''}${covered ? ` · Covered ${s ? 'in ' + esc(fmtDay(s.date)) + ' session' : esc(fmtStamp(n.covered_at))}` : ''}${n.private ? ' <span class="tag priv">private</span>' : ''}</div>
+      <div class="meta"><span class="when">${esc(timeFmt.format(new Date(n.created_at)))}${n.updated_at - n.created_at > 120e3 && dayOf(n.updated_at) === dayOf(n.created_at) ? ' · edited' : ''}</span>${chips}</div>
+      ${editing ? `<textarea class="edit" rows="8" maxlength="20000" aria-label="Edit entry">${esc(n.text)}</textarea>
+        <div class="edit-more">${moodButtons(n.mood, 'emood', true)}<div class="tags" role="group" aria-label="Tags">${tagPills('etag', n.tags || [])}</div>
+          <label class="field m0"><span>Date</span><input type="date" data-eday value="${dayOf(n.created_at)}" max="${S.today}"></label></div>` : `<div class="txt">${esc(n.text)}</div>`}
       <div class="tools">
         ${editing ? '<span class="saved muted small" data-status></span>' : ''}
-        <button class="icon-btn star ${n.starred ? 'on' : ''}" data-act="star" aria-pressed="${!!n.starred}" title="Bring to session">${n.starred ? '★' : '☆'}<span class="small">&nbsp;Star</span></button>
-        <button class="icon-btn priv ${n.private ? 'on' : ''}" data-act="private" aria-pressed="${!!n.private}" title="Keep private: never sent to the AI draft or shown on the prep sheet">${LOCK_SVG}<span class="small">&nbsp;Private</span></button>
+        <button class="icon-btn star ${n.starred ? 'on' : ''}" data-act="star" aria-pressed="${!!n.starred}" title="Bring to session">${n.starred ? '★' : '☆'}<span class="small">&nbsp;Session</span></button>
+        <button class="icon-btn priv ${n.private ? 'on' : ''}" data-act="private" aria-pressed="${!!n.private}" title="Keep private: never sent to any AI or shown on the prep sheet">${LOCK_SVG}<span class="small">&nbsp;Private</span></button>
         <button class="icon-btn" data-act="edit">${editing ? 'Done' : 'Edit'}</button>
         <button class="icon-btn" data-act="delete" title="Delete">Delete</button>
       </div>
-    </div></div>`;
-}
-function renderWeek() {
-  const w = S.week;
-  const since = w.lastSession ? `since your ${esc(fmtDay(w.lastSession.date))} session` : 'this week';
-  const sec = (title, sub, notes, empty, id) => `<div class="section-h"><h3>${title}</h3><span class="muted small">${sub}</span></div>
-    <div id="${id}">${notes.length ? notes.map(noteCard).join('') : `<p class="empty">${empty}</p>`}</div>`;
-  $('#weekList').innerHTML =
-    sec('New', since, w.fresh, 'Nothing new yet. Add a note above any time.', 'wkFresh') +
-    (w.carried.length ? sec('Carried over', 'still open from before', w.carried, '', 'wkCarried') : '') +
-    (w.covered.length ? sec('Covered', w.lastSession ? 'since the last session' : 'recently', w.covered, '', 'wkCovered') : '');
-  $$('#weekList [data-note]').forEach(bindNote);
+    </div></article>`;
 }
 function bindNote(card) {
   const id = +card.dataset.note;
   const n = () => S && S.notes.find((x) => x.id === id);
-  const put = async (body, msg) => { try { await api('/api/notes/' + id, { method: 'PUT', body }); if (msg) toast(msg); await load(); } catch (e) { toast(e.message); } };
-  card.querySelector('[data-act=cover]').addEventListener('click', () => put({ covered: !n().covered_at }, n().covered_at ? 'Moved back to open.' : 'Checked off.'));
-  card.querySelector('[data-act=star]').addEventListener('click', () => put({ starred: !n().starred }));
-  card.querySelector('[data-act=private]').addEventListener('click', () => put({ private: !n().private }, n().private ? 'No longer private.' : 'Private: left out of AI drafts and the prep sheet.'));
-  card.querySelector('[data-act=delete]').addEventListener('click', () => deleteWithUndo('note', id, '/api/notes/' + id, 'Note deleted.'));
+  const put = async (body, msg) => { try { await api('/api/notes/' + id, { method: 'PUT', body }); if (msg) toast(msg); await load(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } };
+  card.querySelector('[data-act=star]').addEventListener('click', () => put({ starred: !n().starred }, n().starred ? 'No longer a session topic.' : 'Flagged for your next session.'));
+  card.querySelector('[data-act=private]').addEventListener('click', () => put({ private: !n().private }, n().private ? 'No longer private.' : 'Private: never sent to any AI, and left off the prep sheet.'));
+  card.querySelector('[data-act=delete]').addEventListener('click', () => deleteWithUndo('note', id, '/api/notes/' + id, 'Entry deleted.'));
   const ta = card.querySelector('textarea.edit');
   card.querySelector('[data-act=edit]').addEventListener('click', async () => {
     if (editingNote === id) { editingNote = null; await flushAll(); await load(); }
-    else { await flushAll(); editingNote = id; renderWeek(); const t = $(`[data-note="${id}"] textarea`); t.focus(); t.setSelectionRange(t.value.length, t.value.length); }
+    else { await flushAll(); editingNote = id; renderEntries(); const t = $(`#tab-${tab} [data-note="${id}"] textarea`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }
   });
-  if (ta) {
-    const saver = autosaver(async (text) => { if (!text.trim()) return 'Empty, not saved'; await api('/api/notes/' + id, { method: 'PUT', body: { text } }); const x = n(); if (x) x.text = text.trim(); }, () => card.querySelector('[data-status]'));
-    ta.addEventListener('input', () => saver.push(ta.value));
-  }
+  if (!ta) return;
+  const saver = autosaver(async (text) => { if (!text.trim()) return 'Empty, not saved'; await api('/api/notes/' + id, { method: 'PUT', body: { text } }); const x = n(); if (x) x.text = text.trim(); }, () => card.querySelector('[data-status]'));
+  ta.addEventListener('input', () => saver.push(ta.value));
+  // mood, tags and date save at once; the text box keeps its place
+  const quiet = async (body, then) => { try { await api('/api/notes/' + id, { method: 'PUT', body }); const x = n(); if (x) Object.assign(x, body); if (then) then(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } };
+  $$('[data-emood]', card).forEach((b) => b.addEventListener('click', () => {
+    const v = n().mood === +b.dataset.emood ? null : +b.dataset.emood;
+    quiet({ mood: v }, () => $$('[data-emood]', card).forEach((x) => { const on = +x.dataset.emood === v; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }));
+  }));
+  $$('[data-etag]', card).forEach((c) => c.addEventListener('change', () => quiet({ tags: $$('[data-etag]', card).filter((x) => x.checked).map((x) => x.dataset.etag) })));
+  card.querySelector('[data-eday]').addEventListener('change', async (e) => {
+    const day = e.target.value; if (!day) return;
+    await flushAll();
+    try { await api('/api/notes/' + id, { method: 'PUT', body: { day } }); if (journalDay) { journalDay = day; journalMonth = day.slice(0, 7); } await load(); toast(`Moved to ${fmtDay(day)}.`); } catch (err) { if (err.message !== 'signed out') toast(err.message); }
+  });
 }
 
-// composer: autosaves as you type (creates the note on the first pause, then updates it; clearing the box deletes it).
-// A star / private change goes out with the text save, so one that couldn't be sent (signed out, offline) is sent
-// again with the next save instead of being lost while the box still shows it checked.
-let composeId = null, composeFlags = {}; // flags changed since the last save that got through
+// ---------- Journal: read back by month and day ----------
+function renderJournal() {
+  const el = $('#tab-journal'), thisMonth = S.today.slice(0, 7), month = journalMonth || thisMonth;
+  const y = +month.slice(0, 4), mo = +month.slice(5, 7);
+  const days = new Map(); // day -> { notes, checkins }
+  const slot = (d) => { if (!days.has(d)) days.set(d, { notes: [], checkins: [] }); return days.get(d); };
+  for (const n of S.notes) { const d = dayOf(n.created_at); if (d.startsWith(month)) slot(d).notes.push(n); }
+  for (const m of S.moods) if (!m.phase && m.day.startsWith(month)) slot(m.day).checkins.push(m); // check-ins from before mood became part of an entry
+  const count = [...days.values()].reduce((t, d) => t + d.notes.length, 0);
+  const lead = new Date(Date.UTC(y, mo - 1, 1)).getUTCDay(), inMonth = new Date(Date.UTC(y, mo, 0)).getUTCDate();
+  const shift = (k) => new Date(Date.UTC(y, mo - 1 + k, 1)).toISOString().slice(0, 7);
+  const cells = Array.from({ length: inMonth }, (_, i) => {
+    const d = `${month}-${String(i + 1).padStart(2, '0')}`, has = days.has(d);
+    return `<button class="day ${has ? 'has' : ''} ${d === S.today ? 'today' : ''} ${d === journalDay ? 'sel' : ''}" data-cal="${d}" ${d > S.today ? 'disabled' : ''} aria-pressed="${d === journalDay}" aria-label="${esc(longDayFmt.format(dayDate(d)))}${has ? `, ${plural(days.get(d).notes.length, 'entry', 'entries')}` : ''}">${i + 1}</button>`;
+  }).join('');
+  const shown = journalDay ? [journalDay] : [...days.keys()].sort().reverse();
+  const checkin = (m) => `<div class="note-card checkin" data-moodid="${m.id}"><div class="body"><div class="meta"><span class="when">Check-in</span>${moodChip(m.score)}${(m.tags || []).map((t) => `<span class="chip">${cap(t)}</span>`).join('')}${m.private ? '<span class="tag priv">private</span>' : ''}</div>${m.note ? `<div class="txt">${esc(m.note)}</div>` : ''}</div><button class="icon-btn" data-act="delmood" title="Delete">Delete</button></div>`;
+  el.innerHTML = `<div class="narrow">
+    <div class="cal-head"><button class="btn ghost icon" id="calPrev" aria-label="Earlier month">‹</button><h2 id="calTitle">${esc(monthFmt.format(new Date(Date.UTC(y, mo - 1, 1))))}</h2><button class="btn ghost icon" id="calNext" aria-label="Later month" ${month >= thisMonth ? 'disabled' : ''}>›</button></div>
+    <div class="cal" id="cal">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map((d) => `<span class="dow" aria-hidden="true">${d}</span>`).join('')}${'<span></span>'.repeat(lead)}${cells}</div>
+    <p class="muted small row-sb" id="calNote"><span>${journalDay ? esc(fmtDay(journalDay, true)) : `${plural(count, 'entry', 'entries')} this month`}</span>${journalDay ? '<button class="btn ghost sm" id="calAll">Show the whole month</button>' : ''}</p>
+    <div id="journalList">${shown.map((d) => {
+      const g = days.get(d) || { notes: [], checkins: [] };
+      return `<div class="section-h day-h"><h3>${esc(fmtDay(d, true))}</h3>${journalDay && d !== S.today ? `<button class="btn ghost sm" data-write="${d}">Write for this day</button>` : ''}</div>
+        ${g.notes.sort((a, b) => a.created_at - b.created_at).map(entryCard).join('')}${g.checkins.map(checkin).join('')}
+        ${g.notes.length + g.checkins.length ? '' : '<p class="empty">Nothing written on this day.</p>'}`;
+    }).join('') || `<p class="empty">Nothing written this month${month === thisMonth ? ' yet' : ''}.</p>`}</div></div>`;
+  $('#calPrev').addEventListener('click', () => { journalMonth = shift(-1); journalDay = null; renderJournal(); });
+  $('#calNext').addEventListener('click', () => { journalMonth = shift(1); journalDay = null; renderJournal(); });
+  if ($('#calAll')) $('#calAll').addEventListener('click', () => { journalDay = null; renderJournal(); });
+  $$('[data-cal]', el).forEach((b) => b.addEventListener('click', async () => { await flushAll(); journalDay = journalDay === b.dataset.cal ? null : b.dataset.cal; renderJournal(); }));
+  $$('[data-write]', el).forEach((b) => b.addEventListener('click', () => {
+    $('#composeDay').value = b.dataset.write; $('#composeDay').dispatchEvent(new Event('change')); $('#composeMore').open = true;
+    go('today'); $('#compose').focus();
+  }));
+  $$('#journalList [data-note]').forEach(bindNote);
+  $$('[data-act=delmood]', el).forEach((b) => b.addEventListener('click', () => { const id = +b.closest('[data-moodid]').dataset.moodid; deleteWithUndo('mood', id, '/api/moods/' + id, 'Check-in deleted.'); }));
+}
+
+// composer: autosaves as you type (creates the entry on the first pause, then updates it; clearing the box deletes it).
+// A change to the star, private, mood, tags or date goes out with the text save, so one that couldn't be sent (signed
+// out, offline) is sent again with the next save instead of being lost while the page still shows it.
+let composeId = null, composeFlags = {}, composeMood = null; // flags changed since the last save that got through
+$('#composeMood').innerHTML = [1, 2, 3, 4, 5].map((n) => `<button type="button" data-cmood="${n}" aria-pressed="false" aria-label="${n}, ${MOOD[n]}"><b>${n}</b><span>${MOOD[n]}</span></button>`).join('');
+$('#composeTags').innerHTML = tagPills('ctag', []);
+const composeTagList = () => $$('#composeTags input').filter((c) => c.checked).map((c) => c.dataset.ctag);
+const showComposeMood = () => $$('[data-cmood]').forEach((b) => { const on = +b.dataset.cmood === composeMood; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+function resetComposer() {
+  composeId = null; composeFlags = {}; composeMood = null; showComposeMood();
+  $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
+  $$('#composeTags input').forEach((c) => { c.checked = false; }); $('#composeDay').value = ''; $('#composeMore').open = false;
+}
 const composeSaver = autosaver(async (text) => {
   text = text.trim();
   if (!text) { if (composeId != null) { await api('/api/notes/' + composeId, { method: 'DELETE' }); composeId = null; } return; }
   const flags = { ...composeFlags };
-  if (composeId == null) { const r = await api('/api/notes', { method: 'POST', body: { text, starred: $('#composeStar').checked, private: $('#composePrivate').checked } }); composeId = r.id; }
-  else await api('/api/notes/' + composeId, { method: 'PUT', body: { text, ...flags } });
+  if (composeId == null) {
+    const r = await api('/api/notes', { method: 'POST', body: { text, starred: $('#composeStar').checked, private: $('#composePrivate').checked, mood: composeMood, tags: composeTagList(), ...($('#composeDay').value ? { day: $('#composeDay').value } : {}) } });
+    composeId = r.id;
+  } else await api('/api/notes/' + composeId, { method: 'PUT', body: { text, ...flags } });
   for (const k of Object.keys(flags)) if (composeFlags[k] === flags[k]) delete composeFlags[k];
 }, $('#composeStatus'), 1200);
 $('#compose').addEventListener('input', () => composeSaver.push($('#compose').value));
-for (const [el, key] of [['#composeStar', 'starred'], ['#composePrivate', 'private']]) {
-  $(el).addEventListener('change', () => {
-    composeFlags[key] = $(el).checked;
-    if (composeId != null || $('#compose').value.trim()) { composeSaver.push($('#compose').value); composeSaver.flush(); } // else the first save sends it
-  });
-}
+const composeChanged = (key, value) => {
+  composeFlags[key] = value;
+  if (composeId != null || $('#compose').value.trim()) { composeSaver.push($('#compose').value); composeSaver.flush(); } // else the first save sends it
+};
+for (const [el, key] of [['#composeStar', 'starred'], ['#composePrivate', 'private']]) $(el).addEventListener('change', () => composeChanged(key, $(el).checked));
+$$('[data-cmood]').forEach((b) => b.addEventListener('click', () => { composeMood = composeMood === +b.dataset.cmood ? null : +b.dataset.cmood; showComposeMood(); composeChanged('mood', composeMood); }));
+$('#composeTags').addEventListener('change', () => composeChanged('tags', composeTagList()));
+$('#composeDay').addEventListener('change', () => { if ($('#composeDay').value || composeId != null) composeChanged('day', $('#composeDay').value || (S ? S.today : undefined)); });
 $('#composeAdd').addEventListener('click', async () => {
   const text = $('#compose').value.trim();
   if (!text) {
-    if (composeId != null) { composeSaver.push(''); await composeSaver.flush(); await load().catch(() => {}); } // drop the autosaved note
+    if (composeId != null) { composeSaver.push(''); await composeSaver.flush(); await load().catch(() => {}); } // drop the autosaved entry
     $('#compose').focus(); toast('Write something first.'); return;
   }
   $('#composeAdd').disabled = true;
   try {
     composeSaver.push($('#compose').value); await composeSaver.flush();
     if (composeId == null) throw new Error('Not saved. Please try again.');
-    composeId = null; composeFlags = {}; $('#compose').value = ''; $('#composeStar').checked = false; $('#composePrivate').checked = false; $('#composeStatus').textContent = '';
-    toast('Note added.');
+    const day = $('#composeDay').value;
+    resetComposer();
+    toast(day && S && day !== S.today ? `Saved to ${fmtDay(day)}.` : 'Saved to your journal.');
     await load();
   } catch (e) { if (e.message !== 'signed out') toast(e.message); } finally { $('#composeAdd').disabled = false; }
 });
 
 // ---------- Sessions ----------
 function renderSessions() {
-  const el = $('#tab-sessions');
+  const el = $('#tab-sessions'), hw = openHomework(), tp = topics();
   if (openSessionId && sessionById(openSessionId)) return renderSession(el, sessionById(openSessionId));
   openSessionId = null;
   const items = (sid) => S.items.filter((i) => i.session_id === sid);
   el.innerHTML = `<div class="narrow">
     <div class="row-sb"><h2>Sessions</h2><button class="btn" id="sessPrep">Prep sheet</button></div>
+    <div class="home-grid">
+      <div class="card"><div class="row-sb"><h3>Bring to session</h3><span class="muted small">${plural(tp.length, 'topic')}</span></div>
+        ${tp.length ? `<ul class="list" id="homeStarred">${tp.map((n) => `<li><span class="tag starred" aria-hidden="true">★</span><div class="body"><div class="txt">${esc(n.text.length > 280 ? n.text.slice(0, 278) + '…' : n.text)}</div><div class="meta">${esc(fmtStamp(n.created_at))}${n.private ? ' <span class="tag priv">private</span>' : ''}</div></div></li>`).join('')}</ul>` : '<p class="empty">Nothing flagged. Tap ☆ Session on a journal entry to bring it up.</p>'}
+      </div>
+      <div class="card"><div class="row-sb"><h3>Homework</h3><span class="muted small">${hw.length} open</span></div>
+        ${hw.length ? `<ul class="list" id="homeHw">${hw.map((i) => hwLi(i, true)).join('')}</ul>` : '<p class="empty">Nothing open. Homework from a session shows here until you check it off.</p>'}
+      </div>
+    </div>
+    <h3 class="mt2">All sessions</h3>
     <div class="card"><h3>New session</h3><div class="add-row"><input type="date" id="newDate" value="${S.today}" aria-label="Session date"><button class="btn primary" id="newSess">Create</button></div>
       <p class="muted small">Make one for an upcoming appointment, or right after a session to write it up.</p></div>
     ${S.sessions.length ? S.sessions.map((s) => {
@@ -348,6 +385,7 @@ function renderSessions() {
       return `<button class="sess-item" data-sess="${s.id}"><span><span class="d">${esc(fmtDay(s.date, true))}</span><br><span class="muted small">${esc(bits.join(' · '))}</span></span><span aria-hidden="true">›</span></button>`;
     }).join('') : '<p class="empty">No sessions yet.</p>'}</div>`;
   $('#sessPrep').addEventListener('click', openPrep);
+  bindHw(el);
   $('#newSess').addEventListener('click', async () => {
     try { const r = await api('/api/sessions', { method: 'POST', body: { date: $('#newDate').value } }); openSessionId = r.id; await load(); toast('Session created.'); } catch (e) { toast(e.message); }
   });
@@ -370,7 +408,7 @@ function renderSession(el, s) {
   const mine = S.items.filter((i) => i.session_id === s.id);
   const takeaways = mine.filter((i) => i.kind === 'takeaway'), homework = mine.filter((i) => i.kind === 'homework');
   const coveredHere = S.notes.filter((n) => n.covered_session_id === s.id);
-  const openNotes = S.notes.filter((n) => !n.covered_at).sort((a, b) => (b.starred - a.starred) || (a.created_at - b.created_at));
+  const openNotes = topics();
   const ex = exclusions.get(s.id) || new Set(); exclusions.set(s.id, ex);
   const tone = tones.get(s.id) || s.summary_tone || 'warm';
   const therapist = S.settings.therapist;
@@ -396,14 +434,14 @@ function renderSession(el, s) {
     <div class="card"><label class="field m0"><span>Date</span><input type="date" id="sessDate" value="${s.date}"></label></div>
 
     <div class="card" id="beforeCard"><h3>Before the session</h3>
-      <p class="muted small">How are you going in? Answer what helps, then tap once to turn an answer into a starred topic in This week.</p>
+      <p class="muted small">How are you going in? Answer what helps, then tap once to turn an answer into a journal entry flagged for this session.</p>
       <div class="sub">Mood going in</div>${moodButtons(phaseMood(s.id, 'before'), 'before', true)}
       ${promptBlock(s.id, 'before')}
       <label class="check small"><input type="checkbox" id="beforePrivate" data-draft="${s.id}:before:private"> Keep added topics private</label>
     </div>
 
-    <div class="card"><h3>Topics covered</h3><p class="muted small">Check off what you talked about. Unchecked topics stay open and carry over.</p>
-      ${coveredHere.length + openNotes.length ? `<ul class="list" id="sessTopics">${[...coveredHere, ...openNotes].map((n) => `<li><input type="checkbox" class="cb" data-topic="${n.id}" ${n.covered_session_id === s.id ? 'checked' : ''} aria-label="Covered in this session"><div class="body"><div class="txt">${n.starred ? '<span class="tag starred">★</span> ' : ''}${esc(n.text)}</div>${n.private ? '<div class="meta"><span class="tag priv">private</span></div>' : ''}</div></li>`).join('')}</ul>` : '<p class="empty">No open topics. Add notes in This week.</p>'}
+    <div class="card"><h3>Topics covered</h3><p class="muted small">Journal entries you flagged for a session. Check off what you talked about; the rest stay flagged for next time.</p>
+      ${coveredHere.length + openNotes.length ? `<ul class="list" id="sessTopics">${[...coveredHere, ...openNotes].map((n) => `<li><input type="checkbox" class="cb" data-topic="${n.id}" ${n.covered_session_id === s.id ? 'checked' : ''} aria-label="Covered in this session"><div class="body"><div class="txt">${esc(n.text)}</div>${n.private ? '<div class="meta"><span class="tag priv">private</span></div>' : ''}</div></li>`).join('')}</ul>` : '<p class="empty">Nothing flagged. Tap ☆ Session on a journal entry to bring it up.</p>'}
     </div>
 
     <div class="card"><div class="row-sb"><label class="h3" for="discussed">What we discussed</label><span class="saved muted small" id="discStatus"></span></div>
@@ -423,7 +461,7 @@ function renderSession(el, s) {
       <div class="add-row"><input type="text" id="tkNew" maxlength="1000" placeholder="Add a takeaway"><button class="btn" id="tkAdd">Add</button></div>
     </div>
 
-    <div class="card"><h3>Homework and goals</h3><p class="muted small">Open homework stays on your home screen until you check it off.</p>
+    <div class="card"><h3>Homework and goals</h3><p class="muted small">Open homework stays on the Sessions page until you check it off.</p>
       ${homework.length ? `<ul class="list" id="hwList">${homework.map(itemLi).join('')}</ul>` : '<p class="empty">None yet.</p>'}
       <div class="add-row"><input type="text" id="hwNew" maxlength="1000" placeholder="Add homework or a goal"><button class="btn" id="hwAdd">Add</button></div>
     </div>
@@ -476,7 +514,7 @@ function renderSession(el, s) {
       if (kind === 'topic') await api('/api/notes', { method: 'POST', body: { text, starred: true, private: $('#beforePrivate').checked } });
       else await api(`/api/sessions/${sid}/items`, { method: 'POST', body: { kind, text, private: $('#afterPrivate').checked } });
       drafts.delete(box.dataset.draft);
-      toast(kind === 'topic' ? 'Added to This week as a starred topic.' : kind === 'takeaway' ? 'Added as a takeaway.' : 'Added as homework. It shows on Home until done.');
+      toast(kind === 'topic' ? 'Added to your journal, flagged for this session.' : kind === 'takeaway' ? 'Added as a takeaway.' : 'Added as homework. It stays on the Sessions page until done.');
       await load();
     } catch (e) { b.disabled = false; if (e.message !== 'signed out') toast(e.message); }
   }));
@@ -556,10 +594,9 @@ async function openPrep() {
     <div class="bar"><button class="btn ghost" id="prepClose">‹ Back</button><button class="btn" id="prepPrint">Print</button></div>
     <h1>Session prep</h1>
     <p class="muted">${p.next ? `Next session: ${esc(fmtDay(p.next.date, true))}` : 'Next session'}${p.therapist ? ` · with ${esc(p.therapist)}` : ''}</p>
-    <h3>Bring to session</h3>${p.starred.length ? `<ol id="prepStarred">${p.starred.map(li).join('')}</ol>` : '<p class="empty">Nothing starred.</p>'}
-    <h3>Other open topics</h3>${p.open.length ? `<ul id="prepOpen">${p.open.map(li).join('')}</ul>` : '<p class="empty">None.</p>'}
+    <h3>Bring to session</h3>${p.starred.length ? `<ol id="prepStarred">${p.starred.map(li).join('')}</ol>` : '<p class="empty">Nothing flagged. Tap ☆ Session on a journal entry to bring it up.</p>'}
     <h3>Homework in progress</h3>${p.homework.length ? `<ul id="prepHw">${p.homework.map((h) => `<li>${esc(h.text)}${h.from ? ` <span class="muted small">(from ${esc(fmtDay(h.from))})</span>` : ''}</li>`).join('')}</ul>` : '<p class="empty">None open.</p>'}
-    ${p.mood && p.mood.n ? `<h3>Mood ${p.mood.since ? 'since the last session' : 'this past week'}</h3><p id="prepMood">Average ${p.mood.avg} of 5 over ${p.mood.n} check-in${p.mood.n === 1 ? '' : 's'} (low ${p.mood.low}, high ${p.mood.high}).</p>${p.mood.notes.length ? `<ul id="prepMoodNotes">${p.mood.notes.map((m) => `<li>${esc(m.note)} <span class="muted small">(${esc(fmtDay(m.day))}, ${m.score} of 5)</span></li>`).join('')}</ul>` : ''}` : ''}
+    ${p.mood && p.mood.n ? `<h3>Mood ${p.mood.since ? 'since the last session' : 'this past week'}</h3><p id="prepMood">Average ${p.mood.avg} of 5 over ${p.mood.n} mood${p.mood.n === 1 ? '' : 's'} logged (low ${p.mood.low}, high ${p.mood.high}).</p>${p.mood.notes.length ? `<ul id="prepMoodNotes">${p.mood.notes.map((m) => `<li>${esc(m.note)} <span class="muted small">(${esc(fmtDay(m.day))}, ${m.score} of 5)</span></li>`).join('')}</ul>` : ''}` : ''}
     ${p.hiddenPrivate ? `<p class="muted small mt2">${p.hiddenPrivate} private item${p.hiddenPrivate === 1 ? ' is' : 's are'} not shown here.</p>` : ''}
   </div>`;
   $('#prep').hidden = false;
@@ -572,15 +609,15 @@ addEventListener('keydown', (e) => { if (e.key !== 'Escape') return; if (!$('#se
 
 // ---------- insights (plain counting and SVG charts, no AI) ----------
 function moodChart(points, from, to) {
-  if (!points.length) return '<p class="empty" id="moodChartEmpty">No check-ins in this range yet. Check in on Home to start your mood line.</p>';
+  if (!points.length) return '<p class="empty" id="moodChartEmpty">No mood logged in this range. It is optional: add one to an entry under "Mood, tags and date".</p>';
   const W = 360, H = 170, L = 26, R = 12, T = 8, B = 24, span = Math.max(1, dayDiff(to, from));
   const x = (d) => L + (W - L - R) * (dayDiff(d, from) / span), y = (v) => T + (H - T - B) * (5 - v) / 4;
   const grid = [1, 2, 3, 4, 5].map((v) => `<line class="grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 8}" y="${y(v) + 3.5}" text-anchor="end">${v}</text>`).join('');
   const xy = points.map((p) => `${x(p.day).toFixed(1)},${y(p.avg).toFixed(1)}`);
-  return `<svg class="chart" id="moodChart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Mood over time, ${points.length} day${points.length === 1 ? '' : 's'} with check-ins">${grid}
+  return `<svg class="chart" id="moodChart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Mood over time, ${points.length} day${points.length === 1 ? '' : 's'} with a mood">${grid}
     <text class="axis" x="${L}" y="${H - 6}">${esc(fmtMD(from))}</text><text class="axis" x="${W - R}" y="${H - 6}" text-anchor="end">${esc(fmtMD(to))}</text>
     ${points.length > 1 ? `<polyline class="line" points="${xy.join(' ')}"/>` : ''}
-    ${points.map((p, i) => `<circle class="pt" cx="${xy[i].split(',')[0]}" cy="${xy[i].split(',')[1]}" r="3.5"><title>${esc(fmtMD(p.day))}: ${p.avg}${p.n > 1 ? ` (${p.n} check-ins)` : ''}</title></circle>`).join('')}</svg>`;
+    ${points.map((p, i) => `<circle class="pt" cx="${xy[i].split(',')[0]}" cy="${xy[i].split(',')[1]}" r="3.5"><title>${esc(fmtMD(p.day))}: ${p.avg}${p.n > 1 ? ` (average of ${p.n})` : ''}</title></circle>`).join('')}</svg>`;
 }
 function beforeAfterChart(rows) {
   const W = 360, rowH = 32, top = 20, L = 74, R = 300, H = top + rows.length * rowH;
@@ -604,27 +641,39 @@ function wordsChart(words) {
     return `<text class="label" x="0" y="${y + 18}">${esc(w.word.length > 13 ? w.word.slice(0, 12) + '…' : w.word)}</text><rect class="track" x="${L}" y="${y + 6}" width="${R - L}" height="14" rx="4"/><rect class="bar" x="${L}" y="${y + 6}" width="${Math.max(4, (R - L) * w.count / max).toFixed(1)}" height="14" rx="4"/><text class="label" x="${W}" y="${y + 18}" text-anchor="end">${w.count}</text>`;
   }).join('')}</svg>`;
 }
+function writingChart(weeks) {
+  const W = 360, H = 150, L = 4, B = 22, T = 16, max = Math.max(1, ...weeks.map((w) => w.words)), bw = (W - L * 2) / weeks.length;
+  return `<svg class="chart" id="writingChart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Words written per week, last ${weeks.length} weeks">${weeks.map((w, i) => {
+    const h = w.words ? Math.max(3, (H - B - T) * w.words / max) : 0, x = L + i * bw;
+    return `<rect class="track" x="${(x + 3).toFixed(1)}" y="${T}" width="${(bw - 6).toFixed(1)}" height="${H - B - T}" rx="4"/>${h ? `<rect class="bar" x="${(x + 3).toFixed(1)}" y="${(H - B - h).toFixed(1)}" width="${(bw - 6).toFixed(1)}" height="${h.toFixed(1)}" rx="4"><title>Week of ${esc(fmtMD(w.start))}: ${plural(w.words, 'word')} in ${plural(w.entries, 'entry', 'entries')}</title></rect>` : ''}`;
+  }).join('')}<text class="axis" x="${L}" y="${H - 5}">${esc(fmtMD(weeks[0].start))}</text><text class="axis" x="${W - L}" y="${H - 5}" text-anchor="end">this week</text></svg>`;
+}
 function renderInsights() {
-  const I = S.insights, st = I.streak, el = $('#tab-insights');
+  const I = S.insights, wr = I.writing, el = $('#tab-insights');
   const first = I.byDay.length ? I.byDay[0].day : S.today;
   const from = insightRange ? addDay(S.today, -(insightRange - 1)) : (first < S.today ? first : addDay(S.today, -6));
   const pts = I.byDay.filter((d) => d.day >= from && d.day <= S.today);
   const ba = I.beforeAfter, rows = ba.rows.slice(0, 8);
-  const recent = [...S.moods].sort((a, b) => b.created_at - a.created_at).slice(0, 10);
   const trend = I.avg7 != null && I.avgPrev7 != null ? (I.avg7 > I.avgPrev7 ? ' ↑' : I.avg7 < I.avgPrev7 ? ' ↓' : '') : '';
   el.innerHTML = `<div class="narrow">
     <h2>Insights</h2>
-    <p class="muted small">Simple counts from your own check-ins and notes. Nothing here is sent anywhere.</p>
+    <p class="muted small">Simple counts from your own journal. Nothing here is sent anywhere.</p>
     <div class="stats" id="stats">
-      <div class="stat"><b id="statStreak">${st.current}</b><span>day streak</span></div>
-      <div class="stat"><b>${st.longest}</b><span>longest streak</span></div>
-      <div class="stat"><b>${I.avg7 ?? '–'}${trend}</b><span>avg mood, 7 days</span></div>
+      <div class="stat"><b id="statEntries">${wr.entries}</b><span>${wr.entries === 1 ? 'entry' : 'entries'}</span></div>
+      <div class="stat"><b id="statDays">${wr.days30}</b><span>days written, last 30</span></div>
+      <div class="stat"><b>${wr.words.toLocaleString('en-US')}</b><span>words in all</span></div>
     </div>
     <div class="insights-grid">
-    <div class="card"><div class="row-sb"><h3>Mood over time</h3></div>
+    <div class="card"><h3>Writing over time</h3>
+      ${wr.entries ? writingChart(wr.byWeek) + `<p class="muted small">Words per week, last ${wr.byWeek.length} weeks. You have written on ${plural(wr.days, 'day')} in all.</p>` : '<p class="empty">Write an entry on Today and it shows up here.</p>'}
+    </div>
+    <div class="card"><h3>What comes up most</h3>
+      ${I.words.length ? wordsChart(I.words) + '<p class="muted small">Words in your entries, counted once per entry. Common words are left out.</p>' : '<p class="empty">Write a few entries to see recurring themes.</p>'}
+    </div>
+    <div class="card"><div class="row-sb"><h3>Mood, where you logged it</h3><span class="muted small">${I.avg7 != null ? `7-day average ${I.avg7}${trend}` : ''}</span></div>
       <div class="seg" role="radiogroup" aria-label="Range">${[[30, '30 days'], [90, '90 days'], [0, 'All']].map(([v, l]) => `<label><input type="radio" name="range" value="${v}" ${insightRange === v ? 'checked' : ''}>${l}</label>`).join('')}</div>
       ${moodChart(pts, from, S.today)}
-      <p class="muted small">Daily average, 1 (rough) to 5 (great). ${I.total} check-in${I.total === 1 ? '' : 's'} in all.</p>
+      <p class="muted small">Daily average, 1 (rough) to 5 (great), on days with a mood (${I.total} in all). Days without one are simply left out.</p>
     </div>
     <div class="card"><h3>Before and after sessions</h3>
       ${rows.length ? `<div class="legend"><span><span class="dot before"></span>Before</span><span><span class="dot"></span>After</span></div>${beforeAfterChart(rows)}
@@ -632,24 +681,11 @@ function renderInsights() {
         : '<p class="empty">Log your mood before and after a session (on the session page) to compare.</p>'}
     </div>
     <div class="card"><h3>Mood by tag</h3>
-      ${I.tags.length ? `<ul class="list" id="tagList">${I.tags.map((t) => `<li><div class="body"><div class="txt"><b>${cap(t.tag)}</b> · average ${t.avg}</div><div class="meta">${t.n} check-in${t.n === 1 ? '' : 's'}${t.n >= 3 ? ` · ${t.diff > 0 ? '+' + t.diff + ' vs your usual' : t.diff < 0 ? '−' + Math.abs(t.diff) + ' vs your usual' : 'same as your usual'}` : ''}</div></div></li>`).join('')}</ul>
-        <p class="muted small">Compared with your usual once a tag has 3 check-ins.</p>` : '<p class="empty">Tag a check-in on Home (sleep, work…) to see how each goes with your mood.</p>'}
-    </div>
-    <div class="card"><h3>What comes up most</h3>
-      ${I.words.length ? wordsChart(I.words) + '<p class="muted small">Words in your notes, counted once per note. Common words are left out.</p>' : '<p class="empty">Add a few notes to see recurring themes.</p>'}
-    </div>
-    <div class="card"><h3>Recent check-ins</h3>
-      ${recent.length ? `<ul class="list" id="moodList">${recent.map((m) => {
-        const ses = m.session_id && sessionById(m.session_id);
-        return `<li data-moodid="${m.id}"><div class="body"><div class="txt"><b>${m.score}</b> · ${MOOD[m.score]}${m.note ? ' · ' + esc(m.note) : ''}</div><div class="meta">${esc(fmtDay(m.day))}${ses ? ` · ${m.phase} the ${esc(fmtMD(ses.date))} session` : ''}${m.tags && m.tags.length ? ' · ' + m.tags.map(cap).join(', ') : ''}${m.private ? ' <span class="tag priv">private</span>' : ''}</div></div><button class="icon-btn" data-act="delmood" title="Delete">Delete</button></li>`;
-      }).join('')}</ul>` : '<p class="empty">No check-ins yet.</p>'}
+      ${I.tags.length ? `<ul class="list" id="tagList">${I.tags.map((t) => `<li><div class="body"><div class="txt"><b>${cap(t.tag)}</b> · average ${t.avg}</div><div class="meta">${t.n} time${t.n === 1 ? '' : 's'}${t.n >= 3 ? ` · ${t.diff > 0 ? '+' + t.diff + ' vs your usual' : t.diff < 0 ? '−' + Math.abs(t.diff) + ' vs your usual' : 'same as your usual'}` : ''}</div></div></li>`).join('')}</ul>
+        <p class="muted small">Compared with your usual once a tag has 3 moods.</p>` : '<p class="empty">Give an entry a mood and a tag (sleep, work…) to see how each goes with your mood.</p>'}
     </div>
     </div></div>`;
   $$('input[name=range]', el).forEach((r) => r.addEventListener('change', () => { insightRange = +r.value; renderInsights(); }));
-  $$('[data-act=delmood]', el).forEach((b) => b.addEventListener('click', () => {
-    const id = +b.closest('[data-moodid]').dataset.moodid;
-    deleteWithUndo('mood', id, '/api/moods/' + id, 'Check-in deleted.');
-  }));
 }
 
 // ---------- settings ----------
@@ -666,19 +702,19 @@ function renderSettings() {
     <div class="card"><h3>Sign-in</h3>
       <p class="muted small">${signedInAs ? `Signed in as <b>${esc(signedInAs)}</b> through Cloudflare Access.` : 'Signed in through Cloudflare Access.'} How long you stay signed in, and who is allowed in, are set in Cloudflare Zero Trust (Access, Applications). To sign out every device, revoke sessions there.</p>
       <div class="row"><button class="btn" id="lock2">Sign out</button></div></div>
-    <div class="card"><h3>Backup</h3><p class="muted small">Download everything (notes, sessions, takeaways, homework, summaries, check-ins) as a JSON file. Keep it somewhere private.</p>
+    <div class="card"><h3>Backup</h3><p class="muted small">Download everything (journal entries, sessions, takeaways, homework, summaries, moods) as a JSON file. Keep it somewhere private.</p>
       <div class="row"><a class="btn" id="exportBtn" href="/api/export" download>Download my data</a><label class="btn" for="restoreFile">Restore from a backup</label><input type="file" id="restoreFile" accept="application/json,.json" hidden></div>
       <p class="muted small">Restoring only adds back what's missing. Nothing already in the app is changed or removed.</p>
       ${S.features && S.features.backups ? `<p class="muted small">A copy is also saved automatically every Sunday (the last 12 are kept, in your own private Cloudflare storage).</p>
       <div class="row"><button class="btn" id="showBackups">Saved copies</button></div><div id="backupList" hidden></div>` : ''}</div>
     ${S.features && S.features.email ? `<div class="card"><h3>Session reminder</h3>
       <label class="check"><input type="checkbox" id="remind" ${S.settings.remind ? 'checked' : ''}> Email me the evening before a session</label>
-      <p class="muted small">It only says that you have a session tomorrow and how many topics are waiting. It never includes anything you wrote. Sent to ${signedInAs ? `<b>${esc(signedInAs)}</b>` : 'your sign-in address'}.</p>
+      <p class="muted small">It only says that you have a session tomorrow and how many topics are flagged. It never includes anything you wrote. Sent to ${signedInAs ? `<b>${esc(signedInAs)}</b>` : 'your sign-in address'}.</p>
       <div class="row"><button class="btn" id="testRemind">Send a test email</button></div></div>` : ''}
     ${S.features && S.features.mcp ? `<div class="card"><h3>AI connection</h3>
-      <label class="check"><input type="checkbox" id="aiConnect" ${S.settings.ai_connect ? 'checked' : ''}> Let an AI assistant I connect read my notes</label>
-      <p class="muted small">Off unless you turn it on. When on, an assistant you have connected and signed in through Cloudflare Access (Claude, for example) can read your notes, sessions, takeaways, homework and check-ins, and add a note when you ask it to. It never sees anything marked "Keep private" or your therapist's name, and it can't change or delete anything. What it reads goes to that assistant's company.</p></div>` : ''}
-    <div class="card"><h3>Privacy</h3><p class="muted small">Only the email addresses allowed in Cloudflare Access can sign in. Notes are stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Check-ins and insights are never sent to that AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else${S.features && S.features.mcp ? ', unless you turn on the AI connection above' : ''}.</p></div>
+      <label class="check"><input type="checkbox" id="aiConnect" ${S.settings.ai_connect ? 'checked' : ''}> Let an AI assistant I connect read my journal</label>
+      <p class="muted small">Off unless you turn it on. When on, an assistant you have connected and signed in through Cloudflare Access (Claude, for example) can read your journal entries, sessions, takeaways, homework and moods, and add an entry when you ask it to. It never sees anything marked "Keep private" or your therapist's name, and it can't change or delete anything. What it reads goes to that assistant's company.</p></div>` : ''}
+    <div class="card"><h3>Privacy</h3><p class="muted small">Only the email addresses allowed in Cloudflare Access can sign in. Your journal is stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Moods and insights are never sent to that AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else${S.features && S.features.mcp ? ', unless you turn on the AI connection above' : ''}.</p></div>
   </div>`;
   $('#saveTherapist').addEventListener('click', async () => { try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { toast(e.message); } });
   $$('input[name=theme]').forEach((r) => r.addEventListener('change', () => {
@@ -704,7 +740,7 @@ function renderSettings() {
     catch (err) { e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); }
   });
   if ($('#aiConnect')) $('#aiConnect').addEventListener('change', async (e) => {
-    try { await api('/api/settings', { method: 'PUT', body: { ai_connect: e.target.checked } }); S.settings.ai_connect = e.target.checked; toast(e.target.checked ? 'On. A connected assistant can read your non-private notes.' : 'Off. A connected assistant gets nothing.'); }
+    try { await api('/api/settings', { method: 'PUT', body: { ai_connect: e.target.checked } }); S.settings.ai_connect = e.target.checked; toast(e.target.checked ? 'On. A connected assistant can read your non-private entries.' : 'Off. A connected assistant gets nothing.'); }
     catch (err) { e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); }
   });
   if ($('#testRemind')) $('#testRemind').addEventListener('click', async () => {
@@ -719,7 +755,7 @@ function renderSettings() {
     if (!confirm(`Restore from ${f.name}? Anything missing is added back; nothing already here changes.`)) return;
     try {
       const r = await api('/api/import', { method: 'POST', body: data });
-      const a = r.added, parts = [[a.notes, 'note'], [a.sessions, 'session'], [a.items, 'takeaway or homework', 'takeaways or homework'], [a.checkins, 'check-in'], [a.versions, 'summary version']].filter(([n]) => n).map(([n, one, many]) => `${n} ${n === 1 ? one : many || one + 's'}`);
+      const a = r.added, parts = [[a.notes, 'entry', 'entries'], [a.sessions, 'session'], [a.items, 'takeaway or homework', 'takeaways or homework'], [a.checkins, 'check-in'], [a.versions, 'summary version']].filter(([n]) => n).map(([n, one, many]) => `${n} ${n === 1 ? one : many || one + 's'}`);
       await load();
       toast(`${parts.length ? 'Added back ' + parts.join(', ') : 'Nothing was missing'}.${r.alreadyHere ? ` ${r.alreadyHere} already here.` : ''}${r.skippedBad ? ` ${r.skippedBad} unreadable skipped.` : ''}`);
     } catch (err) { if (err.message !== 'signed out') toast(err.message); }
@@ -743,7 +779,7 @@ function hideDoomed() {
   if (!S || !doomed.size) return;
   const keep = (kind) => (x) => !doomed.has(kind + ':' + x.id);
   S.notes = S.notes.filter(keep('note'));
-  for (const k of ['fresh', 'carried', 'covered']) S.week[k] = S.week[k].filter(keep('note'));
+  S.onThisDay = S.onThisDay.map((g) => ({ ...g, notes: g.notes.filter(keep('note')) })).filter((g) => g.notes.length);
   S.items = S.items.filter(keep('item'));
   S.moods = S.moods.filter(keep('mood'));
 }
@@ -783,19 +819,19 @@ function searchAll(query) {
   const hit = (t) => { const f = fold(t); return words.every((w) => f.includes(w)); };
   const dayMs = (d) => dayDate(d).getTime();
   const out = [];
-  for (const n of S.notes) if (hit(n.text)) out.push({ kind: n.covered_at ? 'Note · covered' : 'Note', text: n.text, t: n.created_at, when: fmtStamp(n.created_at), note: n });
+  for (const n of S.notes) if (hit(n.text)) out.push({ kind: 'Entry', text: n.text, t: n.created_at, when: fmtStamp(n.created_at), note: n });
   for (const s of S.sessions) {
     if (hit(s.discussed)) out.push({ kind: 'What we discussed', text: s.discussed, t: dayMs(s.date), when: fmtDay(s.date), sid: s.id });
     if (hit(s.summary)) out.push({ kind: 'Summary for Shelbi', text: s.summary, t: dayMs(s.date), when: fmtDay(s.date), sid: s.id });
   }
   for (const i of S.items) if (hit(i.text)) { const s = sessionById(i.session_id); out.push({ kind: i.kind === 'homework' ? 'Homework' : 'Takeaway', text: i.text, t: s ? dayMs(s.date) : i.created_at, when: s ? fmtDay(s.date) : '', sid: i.session_id }); }
-  for (const m of S.moods) if (m.note && hit(m.note)) out.push({ kind: `Check-in · ${m.score} ${MOOD[m.score]}`, text: m.note, t: dayMs(m.day), when: fmtDay(m.day), mood: true });
+  for (const m of S.moods) if (m.note && hit(m.note)) out.push({ kind: `Check-in · ${m.score} ${MOOD[m.score]}`, text: m.note, t: dayMs(m.day), when: fmtDay(m.day), mood: m });
   return { words, results: out.sort((a, b) => b.t - a.t) };
 }
 function openSearch() {
   if (!S) return;
   $('#search').innerHTML = `<div class="prep-inner"><div class="bar"><button class="btn ghost" id="searchClose">‹ Back</button></div>
-    <input type="search" id="q" placeholder="Search notes, sessions, homework, check-ins" aria-label="Search" autocomplete="off" enterkeyhint="search">
+    <input type="search" id="q" placeholder="Search entries, sessions, homework" aria-label="Search" autocomplete="off" enterkeyhint="search">
     <div id="results" class="results" aria-live="polite"></div></div>`;
   $('#search').hidden = false; document.body.style.overflow = 'hidden';
   $('#searchClose').addEventListener('click', closeSearch);
@@ -812,13 +848,9 @@ function openSearch() {
     const b = e.target.closest('[data-r]'); if (!b) return;
     const x = shown[+b.dataset.r];
     closeSearch();
-    if (x.mood) return go('insights');
-    const sid = x.sid ?? (x.note.covered_at && x.note.covered_session_id);
-    if (sid && sessionById(sid)) { openSessionId = sid; renderSessions(); go('sessions'); return; }
-    go('week');
-    const card = $(`[data-note="${x.note.id}"]`);
-    if (!card) { toast(`Covered ${fmtStamp(x.note.covered_at)}. It's no longer listed in This week.`); return; }
-    card.scrollIntoView({ block: 'center' }); card.classList.add('flash'); setTimeout(() => card.classList.remove('flash'), 1600);
+    if (x.sid != null && sessionById(x.sid)) { openSessionId = x.sid; renderSessions(); go('sessions'); return; }
+    if (x.mood) return x.mood.session_id && sessionById(x.mood.session_id) ? (openSessionId = x.mood.session_id, renderSessions(), go('sessions')) : openDay(x.mood.day);
+    openDay(dayOf(x.note.created_at), x.note.id);
   });
   q.focus();
 }

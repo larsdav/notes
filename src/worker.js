@@ -1,6 +1,6 @@
 // Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user, signed in through Cloudflare Access.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, LIM, dayOf, validDay, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, dowOf, sessionReminder } from './logic.js';
+import { TZ, LIM, dayOf, validDay, atDay, lastHeld, moodPoints, onThisDay, isScore, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, dowOf, sessionReminder } from './logic.js';
 import { teamIssuer, listOf, keyStore, verifyAccess } from './access.js';
 import { mcpFetch } from './mcp.js';
 
@@ -98,21 +98,40 @@ const updateRow = (env, table, id, ch) => {
   const cols = Object.keys(ch);
   return cols.length ? env.DB.prepare(`UPDATE ${table} SET ${cols.map((c) => c + ' = ?').join(', ')} WHERE id = ?`).bind(...cols.map((c) => ch[c]), id) : null;
 };
+// The journal's own tables (mood and tags on an entry) are made here, once per isolate, so the code never runs against
+// a database that doesn't have them yet. The same statements are in schema.sql.
+let schemaReady = null;
+const ensureSchema = (env) => (schemaReady ||= env.DB.batch([
+  env.DB.prepare('CREATE TABLE IF NOT EXISTS entry_mood (note_id INTEGER PRIMARY KEY, score INTEGER NOT NULL) WITHOUT ROWID'),
+  env.DB.prepare('CREATE TABLE IF NOT EXISTS entry_tags (note_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag)) WITHOUT ROWID'),
+]).catch((err) => { schemaReady = null; throw err; }));
+// An entry's optional mood and tags: the statements that set them (null / [] clears).
+const entryMood = (env, id, mood) => (mood == null ? env.DB.prepare('DELETE FROM entry_mood WHERE note_id = ?').bind(id) : env.DB.prepare('INSERT INTO entry_mood (note_id, score) VALUES (?, ?) ON CONFLICT(note_id) DO UPDATE SET score = excluded.score').bind(id, mood));
+const entryTags = (env, id, tags) => [env.DB.prepare('DELETE FROM entry_tags WHERE note_id = ?').bind(id), ...tags.map((t) => env.DB.prepare('INSERT INTO entry_tags (note_id, tag) VALUES (?, ?)').bind(id, t))];
+/** mood from a request body: undefined when absent, null to clear, 1-5, or NaN when it isn't one of those. */
+const moodOf = (body) => (!has(body, 'mood') ? undefined : body.mood == null ? null : isScore(body.mood) ? body.mood : NaN);
+
 // The limits keep the app's responses small (the newest rows win); the backup (all = true) never leaves rows out.
 async function loadAll(env, all = false) {
   const lim = (n) => (all ? '' : ` LIMIT ${n}`);
-  const [n, s, i, st, mo, tg] = await env.DB.batch([
+  await ensureSchema(env);
+  const [n, s, i, st, mo, tg, em, et] = await env.DB.batch([
     env.DB.prepare('SELECT id, text, starred, private, covered_at, covered_session_id, created_at, updated_at FROM notes ORDER BY created_at DESC' + lim(2000)),
     env.DB.prepare('SELECT id, date, discussed, discussed_private, summary, summary_tone, summary_at, created_at, updated_at FROM therapy_sessions ORDER BY date DESC, id DESC' + lim(500)),
     env.DB.prepare('SELECT * FROM (SELECT id, session_id, kind, text, private, done, done_at, created_at FROM items ORDER BY id DESC' + lim(5000) + ') ORDER BY id'),
     env.DB.prepare('SELECT key, value FROM settings'),
     env.DB.prepare('SELECT * FROM (SELECT id, day, score, note, private, session_id, phase, created_at FROM mood_checkins ORDER BY day DESC, created_at DESC' + lim(10000) + ') ORDER BY day, created_at'),
     env.DB.prepare('SELECT mood_id, tag FROM mood_tags'),
+    env.DB.prepare('SELECT note_id, score FROM entry_mood'),
+    env.DB.prepare('SELECT note_id, tag FROM entry_tags'),
   ]);
   const tags = new Map();
   for (const t of tg.results) tags.set(t.mood_id, [...(tags.get(t.mood_id) || []), t.tag]);
   const moods = mo.results.map((m) => ({ ...m, tags: cleanTags(tags.get(m.id) || []) }));
-  return { notes: n.results, sessions: s.results, items: i.results, moods, settings: Object.fromEntries(st.results.map((r) => [r.key, r.value])) };
+  const eMood = new Map(em.results.map((r) => [r.note_id, r.score])), eTags = new Map();
+  for (const t of et.results) eTags.set(t.note_id, [...(eTags.get(t.note_id) || []), t.tag]);
+  const notes = n.results.map((x) => ({ ...x, mood: eMood.get(x.id) ?? null, tags: cleanTags(eTags.get(x.id) || []) }));
+  return { notes, sessions: s.results, items: i.results, moods, settings: Object.fromEntries(st.results.map((r) => [r.key, r.value])) };
 }
 // A repeating schedule adds the next session once there is no upcoming one. `repeat_made` remembers the date it last
 // added, so deleting that session (to skip a week) doesn't bring it straight back.
@@ -135,7 +154,13 @@ const mcpCtx = (env) => ({
   now: () => Date.now(),
   load: () => loadAll(env),
   enabled: async () => { const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'ai_connect'").first(); return !!r && r.value === '1'; },
-  addNote: (text, starred) => { const now = Date.now(); return env.DB.prepare('INSERT INTO notes (text, starred, private, created_at, updated_at) VALUES (?, ?, 0, ?, ?) RETURNING id, created_at').bind(text, bit(starred), now, now).first(); },
+  addEntry: async (text, starred, mood) => {
+    await ensureSchema(env);
+    const now = Date.now();
+    const r = await env.DB.prepare('INSERT INTO notes (text, starred, private, created_at, updated_at) VALUES (?, ?, 0, ?, ?) RETURNING id, created_at').bind(text, bit(starred), now, now).first();
+    if (mood != null) await entryMood(env, r.id, mood).run();
+    return r;
+  },
 });
 async function state(env) {
   const now = Date.now(), today = dayOf(now);
@@ -147,8 +172,9 @@ async function state(env) {
     settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0, remind: d.settings.remind !== '0', ai_connect: d.settings.ai_connect === '1' },
     features: { email: !!env.EMAIL, backups: !!env.BACKUPS, mcp: mcpOn(env) },
     notes: d.notes, sessions: d.sessions, items: d.items, moods: d.moods,
-    week: weekView(d.notes, d.sessions, d.items, today),
-    insights: insights(d.moods, d.notes, d.sessions, today),
+    lastSession: lastHeld(d.sessions, d.items, today), nextSession: nextSession(d.sessions, d.items, today),
+    onThisDay: onThisDay(d.notes, today),
+    insights: insights(moodPoints(d.notes, d.moods), d.notes, d.sessions, today),
     ai: { model: AI_MODEL, draftsToday: u ? u.drafts : 0, limit: DRAFTS_PER_DAY, enabled: !!env.AI },
   };
 }
@@ -200,6 +226,7 @@ async function draft(env, sid, body) {
 
 // Restore merges: rows keep their ids, and a row whose id is already here is skipped, so nothing is overwritten.
 async function restore(env, body) {
+  await ensureSchema(env);
   const b = cleanBackup(body);
   if (!b) return json({ error: "That file isn't a Notes backup." }, 400);
   const total = b.notes.length + b.sessions.length + b.items.length + b.moods.length + b.versions.length;
@@ -214,16 +241,22 @@ async function restore(env, body) {
     settings: Object.entries(b.settings).map(([k, v]) => P('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', k, v)),
   };
   const added = {};
-  const insertedMoods = new Set(); // check-in ids this restore actually added
+  const insertedMoods = new Set(), insertedNotes = new Set(); // check-in and entry ids this restore actually added
   for (const [k, stmts] of Object.entries(groups)) {
     added[k] = 0;
     for (let i = 0; i < stmts.length; i += 100) {
       const res = await env.DB.batch(stmts.slice(i, i + 100));
-      res.forEach((r, j) => { added[k] += r.meta.changes; if (k === 'checkins' && r.meta.changes) insertedMoods.add(b.moods[i + j].id); });
+      res.forEach((r, j) => { added[k] += r.meta.changes; if (k === 'checkins' && r.meta.changes) insertedMoods.add(b.moods[i + j].id); if (k === 'notes' && r.meta.changes) insertedNotes.add(b.notes[i + j].id); });
     }
   }
   // tags only for the check-ins added above: a check-in that was already here keeps its own tags (restore never changes rows)
-  const tagStmts = b.moods.filter((r) => insertedMoods.has(r.id)).flatMap((r) => r.tags.map((t) => P('INSERT OR IGNORE INTO mood_tags (mood_id, tag) VALUES (?, ?)', r.id, t)));
+  // the same for an entry's mood and tags
+  const mine = b.notes.filter((r) => insertedNotes.has(r.id));
+  const tagStmts = [
+    ...b.moods.filter((r) => insertedMoods.has(r.id)).flatMap((r) => r.tags.map((t) => P('INSERT OR IGNORE INTO mood_tags (mood_id, tag) VALUES (?, ?)', r.id, t))),
+    ...mine.filter((r) => r.mood != null).map((r) => P('INSERT OR IGNORE INTO entry_mood (note_id, score) VALUES (?, ?)', r.id, r.mood)),
+    ...mine.flatMap((r) => r.tags.map((t) => P('INSERT OR IGNORE INTO entry_tags (note_id, tag) VALUES (?, ?)', r.id, t))),
+  ];
   added.tags = 0;
   for (let i = 0; i < tagStmts.length; i += 100) for (const r of await env.DB.batch(tagStmts.slice(i, i + 100))) added.tags += r.meta.changes;
   const rows = ['notes', 'sessions', 'items', 'checkins', 'versions'];
@@ -304,7 +337,7 @@ async function api(request, env, url, user) {
   }
   if (p === '/api/prep' && m === 'GET') {
     const d = await loadAll(env);
-    return json(prepSheet(d.notes, d.sessions, d.items, dayOf(now), d.settings.therapist || '', d.moods));
+    return json(prepSheet(d.notes, d.sessions, d.items, dayOf(now), d.settings.therapist || '', moodPoints(d.notes, d.moods)));
   }
   if (p === '/api/export' && m === 'GET') {
     return json(await exportData(env, now), 200, { 'content-disposition': `attachment; filename="${backupName(dayOf(now))}"` });
@@ -332,25 +365,43 @@ async function api(request, env, url, user) {
   }
   if (p === '/api/import' && m === 'POST') return restore(env, body);
 
-  // notes
+  // journal entries (the `notes` table). An entry has text, and optionally a mood (1-5), tags, a "bring to session"
+  // star and a day other than today (back-dated; never the future).
+  const dayArg = (v) => (validDay(v) && v <= dayOf(now) ? v : null);
   if (p === '/api/notes' && m === 'POST') {
     const text = (str(body.text, LIM.note) || '').trim();
     if (!text) return json({ error: 'Write something first.' }, 400);
+    const mood = moodOf(body) ?? null;
+    if (Number.isNaN(mood)) return json({ error: 'Pick a mood from 1 to 5.' }, 400);
+    const day = body.day == null ? null : dayArg(body.day);
+    if (body.day != null && !day) return json({ error: 'Pick a valid day (not in the future).' }, 400);
+    await ensureSchema(env);
+    const at = day && day !== dayOf(now) ? atDay(day, now) : now;
     const r = await env.DB.prepare('INSERT INTO notes (text, starred, private, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING id, created_at')
-      .bind(text, bit(body.starred), bit(body.private), now, now).first();
-    return json({ ok: true, id: r.id, created_at: r.created_at }, 201);
+      .bind(text, bit(body.starred), bit(body.private), at, now).first();
+    const tags = cleanTags(body.tags);
+    const extra = [...(mood != null ? [entryMood(env, r.id, mood)] : []), ...(tags.length ? entryTags(env, r.id, tags) : [])];
+    if (extra.length) await env.DB.batch(extra);
+    return json({ ok: true, id: r.id, created_at: r.created_at, mood, tags }, 201);
   }
   const nm = p.match(/^\/api\/notes\/(\d{1,12})$/);
   if (nm) {
     const id = Number(nm[1]);
     const n = await env.DB.prepare('SELECT * FROM notes WHERE id = ?').bind(id).first();
     if (!n) return json({ error: 'Not found' }, 404);
-    if (m === 'DELETE') { await env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id).run(); return json({ ok: true }); }
+    await ensureSchema(env);
+    if (m === 'DELETE') {
+      await env.DB.batch([env.DB.prepare('DELETE FROM entry_mood WHERE note_id = ?').bind(id), env.DB.prepare('DELETE FROM entry_tags WHERE note_id = ?').bind(id), env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id)]);
+      return json({ ok: true });
+    }
     if (m === 'PUT') {
       const ch = {};
-      if (has(body, 'text')) { const t = (str(body.text, LIM.note) || '').trim(); if (!t) return json({ error: "A note can't be empty. Delete it instead." }, 400); ch.text = t; }
+      if (has(body, 'text')) { const t = (str(body.text, LIM.note) || '').trim(); if (!t) return json({ error: "An entry can't be empty. Delete it instead." }, 400); ch.text = t; }
       if (has(body, 'starred')) ch.starred = bit(body.starred);
       if (has(body, 'private')) ch.private = bit(body.private);
+      if (has(body, 'day')) { const day = dayArg(body.day); if (!day) return json({ error: 'Pick a valid day (not in the future).' }, 400); if (day !== dayOf(n.created_at)) ch.created_at = atDay(day, n.created_at); }
+      const mood = moodOf(body);
+      if (Number.isNaN(mood)) return json({ error: 'Pick a mood from 1 to 5.' }, 400);
       if (has(body, 'covered')) {
         if (body.covered) {
           const sid = body.session_id == null ? null : idOf(body.session_id);
@@ -358,9 +409,10 @@ async function api(request, env, url, user) {
           ch.covered_at = n.covered_at || now; ch.covered_session_id = sid ?? n.covered_session_id;
         } else { ch.covered_at = null; ch.covered_session_id = null; }
       }
-      await updateRow(env, 'notes', id, { ...ch, updated_at: now }).run();
-      const u = { text: n.text, starred: n.starred, private: n.private, covered_at: n.covered_at, covered_session_id: n.covered_session_id, ...ch };
-      return json({ ok: true, note: { id, ...u, updated_at: now } });
+      const tags = has(body, 'tags') ? cleanTags(body.tags) : undefined;
+      await env.DB.batch([updateRow(env, 'notes', id, { ...ch, updated_at: now }), ...(mood !== undefined ? [entryMood(env, id, mood)] : []), ...(tags ? entryTags(env, id, tags) : [])]);
+      const u = { text: n.text, starred: n.starred, private: n.private, covered_at: n.covered_at, covered_session_id: n.covered_session_id, created_at: n.created_at, ...ch };
+      return json({ ok: true, note: { id, ...u, updated_at: now, ...(mood !== undefined ? { mood } : {}), ...(tags ? { tags } : {}) } });
     }
   }
 

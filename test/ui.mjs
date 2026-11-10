@@ -37,71 +37,78 @@ let draftText = '';
   const { ctx, p, errors, external } = await open(390, 844);
   ok(await p.title() === 'Notes', 'phone: title is Notes');
   await signIn(p);
-  ok(/David/.test(await p.textContent('#tab-home h2')), 'phone: home greets David');
-  ok(await p.isVisible('#homeAdd') && await p.isVisible('#homePrep'), 'phone: big Add a note + Next session prep buttons');
+  ok(/David/.test(await p.textContent('#todayHead')) && /^\w+day, \w+ \d+$/.test(await p.textContent('#todayHead h2')), 'phone: Today shows the date and a greeting', await p.textContent('#todayHead'));
+  ok(await p.isVisible('#compose') && !(await p.$('#checkinCard')) && !(await p.$('#nudgeCheckin')) && !(await p.$('#streak')), 'phone: opens on the writing box; no check-in card, nudge or streak');
+  ok((await p.$eval('#compose', (e) => e.getBoundingClientRect().height)) > 180 && (await p.$$eval('#tabs span', (xs) => xs.map((x) => x.textContent).join())) === 'Today,Journal,Sessions,Insights,Settings', 'phone: a large writing box, and the tabs are Today, Journal, Sessions, Insights, Settings');
   const nav = await p.$eval('#tabs', (e) => getComputedStyle(e).position);
   ok(nav === 'fixed', 'phone: bottom tab bar', nav);
 
-  // daily mood check-in + streak + in-app nudge
-  ok(await p.isVisible('#nudgeCheckin'), 'phone: "Check in today" nudge when nothing logged today');
-  ok(await p.isDisabled('#moodSave'), 'phone: Save waits for a mood tap');
-  await p.click('#checkinCard [data-mood="4"]');
-  ok(await p.getAttribute('#checkinCard [data-mood="4"]', 'aria-pressed') === 'true', 'phone: tapping 4 selects it');
-  await p.fill('#moodNote', 'TEST feeling steady');
-  await p.click('#moodSave');
-  await p.waitForSelector('#streak');
-  ok(/^\d+-day streak$/.test(await p.textContent('#streak')) && !(await p.isVisible('#nudgeCheckin')), 'phone: check-in saved, streak shown, nudge gone', await p.textContent('#streak'));
-  ok(/4 · Good/.test(await p.textContent('#moodToday')) && (await p.inputValue('#moodNote')) === '', 'phone: today\'s check-in listed, note box cleared');
-  ok(await p.$eval('#moodNote', (e) => e.type === 'text' && !e.readOnly), 'phone: check-in note is a normal text box (keyboard dictation works)');
+  // an entry with an optional mood and tags
+  ok(!(await p.$eval('#composeMore', (e) => e.open)), 'phone: mood, tags and date are tucked away until asked for');
+  await p.fill('#compose', 'TEST feeling steady today');
+  await p.click('#composeMore summary');
+  await p.click('#composeMood [data-cmood="4"]');
+  ok(await p.getAttribute('#composeMood [data-cmood="4"]', 'aria-pressed') === 'true', 'phone: tapping 4 selects it');
+  await p.check('#composeTags [data-ctag=sleep]');
+  await p.click('#composeAdd');
+  await p.waitForSelector('#todayList [data-note]');
+  const first = await p.textContent('#todayList');
+  ok(/4 · Good/.test(first) && /Sleep/.test(first) && (await p.inputValue('#compose')) === '' && !(await p.$eval('#composeMore', (e) => e.open)), 'phone: entry saved with its mood and tag; the box is cleared', first);
+  ok(await p.$eval('#compose', (e) => e.tagName === 'TEXTAREA' && !e.readOnly && e.maxLength === 20000), 'phone: the writing box is a normal text box (keyboard dictation works) with room for a long entry');
 
   // add notes from the composer
-  await p.click('#homeAdd');
-  ok(await p.isVisible('#compose') && await p.evaluate(() => document.activeElement.id === 'compose'), 'phone: Add a note opens This week with the composer focused');
   await p.fill('#compose', 'TEST Communication around chores: I go quiet when I feel criticized');
   await p.check('#composeStar');
   await p.click('#composeAdd');
-  await p.waitForSelector('#wkFresh [data-note]');
+  await p.waitForSelector('#todayList [data-note]');
   for (const [txt, priv] of [['TEST Sleep schedule has been off', false], ['TEST Private thing just for me', true]]) {
     await p.fill('#compose', txt);
     if (priv) await p.check('#composePrivate');
     await p.click('#composeAdd');
-    await p.waitForFunction((t) => [...document.querySelectorAll('#wkFresh .txt')].some((e) => e.textContent === t), txt);
+    await p.waitForFunction((t) => [...document.querySelectorAll('#todayList .txt')].some((e) => e.textContent === t), txt);
   }
   // autosave: type and wait without pressing Add
   await p.fill('#compose', 'TEST Autosaved thought');
   await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });
   ok(true, 'phone: composer autosaves while typing');
   await p.click('#composeAdd');
-  await p.waitForFunction(() => document.querySelectorAll('#wkFresh [data-note]').length === 4);
-  ok(true, 'phone: 4 TEST notes in This week');
-  const sleepCard = p.locator('#wkFresh [data-note]', { hasText: 'TEST Sleep schedule' });
+  await p.waitForFunction(() => document.querySelectorAll('#todayList [data-note]').length === 5);
+  ok(true, 'phone: 5 TEST entries under Earlier today');
+  const sleepCard = p.locator('#todayList [data-note]', { hasText: 'TEST Sleep schedule' });
   await sleepCard.locator('[data-act=star]').click();
-  await p.waitForFunction(() => [...document.querySelectorAll('#wkFresh [data-note].starred')].length === 2);
-  ok(true, 'phone: star a note (Bring to session)');
-  ok(/private/.test(await p.locator('#wkFresh [data-note]', { hasText: 'TEST Private thing' }).textContent()), 'phone: private tag shown');
-  const stamp = await p.locator('#wkFresh [data-note] .meta').first().textContent();
-  ok(/Added \w{3}, \w{3} \d+ · \d+:\d\d [AP]M/.test(stamp), 'phone: timestamp shown in Chicago time', stamp);
+  await p.waitForFunction(() => [...document.querySelectorAll('#todayList [data-note].starred')].length === 2);
+  ok(true, 'phone: flag an entry for the session');
+  ok(!(await p.$('[data-act=cover]')), 'phone: entries have no check-off button');
+  ok(/private/.test(await p.locator('#todayList [data-note]', { hasText: 'TEST Private thing' }).textContent()), 'phone: private tag shown');
+  const stamp = await p.locator('#todayList [data-note] .when').first().textContent();
+  ok(/^\d+:\d\d [AP]M$/.test(stamp), 'phone: time shown in Chicago time', stamp);
   // edit
-  const auto = p.locator('#wkFresh [data-note]', { hasText: 'TEST Autosaved thought' });
+  const auto = p.locator('#todayList [data-note]', { hasText: 'TEST Autosaved thought' });
   await auto.locator('[data-act=edit]').click();
-  await p.fill('[data-note] textarea.edit', 'TEST Autosaved thought (edited)');
-  await p.waitForFunction(() => (document.querySelector('[data-note] [data-status]') || {}).textContent === 'Saved', null, { timeout: 8000 });
-  await p.locator('[data-note]', { has: p.locator('textarea.edit') }).locator('[data-act=edit]').click();
-  await p.waitForSelector('text=TEST Autosaved thought (edited)');
-  ok(true, 'phone: edit a note (autosaved)');
+  await p.fill('#todayList [data-note] textarea.edit', 'TEST Autosaved thought (edited)');
+  await p.waitForFunction(() => (document.querySelector('#todayList [data-note] [data-status]') || {}).textContent === 'Saved', null, { timeout: 8000 });
+  await p.locator('#todayList [data-note]', { has: p.locator('textarea.edit') }).locator('[data-act=edit]').click();
+  await p.waitForSelector('#todayList >> text=TEST Autosaved thought (edited)');
+  ok(true, 'phone: edit an entry (autosaved)');
   await p.evaluate(() => { document.querySelector('#toast').hidden = true; scrollTo(0, 0); });
-  await p.screenshot({ path: `${SHOTS}/week-390.png` });
+  await p.screenshot({ path: `${SHOTS}/today-390.png` });
   // delete the edited one
-  await p.locator('#wkFresh [data-note]', { hasText: 'edited' }).locator('[data-act=delete]').click();
-  await p.waitForFunction(() => document.querySelectorAll('#wkFresh [data-note]').length === 3);
-  ok(true, 'phone: delete a note');
+  await p.locator('#todayList [data-note]', { hasText: 'edited' }).locator('[data-act=delete]').click();
+  await p.waitForFunction(() => document.querySelectorAll('#todayList [data-note]').length === 4);
+  ok(true, 'phone: delete an entry');
 
-  await tab(p, 'home');
+  // the journal: this month's calendar and the entries by day
+  await tab(p, 'journal');
+  ok(await p.isVisible('#cal .day.today.has') && /4 entries this month/.test(await p.textContent('#calNote')) && (await p.locator('#journalList [data-note]').count()) === 4, 'phone: Journal shows the month, marks today, and lists the entries', await p.textContent('#calNote'));
+  ok(/^Today, /.test(await p.textContent('#journalList .day-h h3')) && await p.isDisabled('#calNext'), 'phone: entries are grouped under their day; no month after this one');
+  await p.evaluate(() => { document.querySelector('#toast').hidden = true; scrollTo(0, 0); });
+  await p.screenshot({ path: `${SHOTS}/journal-390.png` });
+
+  await tab(p, 'sessions');
   const starredHome = await p.textContent('#homeStarred');
-  ok(/chores/.test(starredHome) && /Sleep/.test(starredHome), 'phone: starred topics on home');
+  ok(/chores/.test(starredHome) && /Sleep/.test(starredHome) && !/feeling steady/.test(starredHome), 'phone: flagged entries are the topics on Sessions');
 
   // session
-  await tab(p, 'sessions');
   await p.click('#newSess');
   await p.waitForSelector('#discussed');
   ok(/Today/.test(await p.textContent('#tab-sessions h2')), 'phone: create a session for today');
@@ -178,25 +185,31 @@ let draftText = '';
   ok(await p.isVisible('#baChart') && /\+2/.test(await p.textContent('#baChart')) && /\+2/.test(await p.textContent('#baSummary')), 'phone: before vs after shows +2 for the session');
   const words = await p.$$eval('#wordsChart text.label', (ts) => ts.map((t) => t.textContent).filter((x) => !/^\d+$/.test(x)));
   ok(words[0] === 'test' && words.length > 3 && !words.some((w) => ['the', 'and', 'i', 'has', 'been'].includes(w)), 'phone: recurring words listed without stopwords', words.join(','));
-  ok(/TEST feeling steady/.test(await p.textContent('#moodList')), 'phone: recent check-ins listed');
+  ok(+(await p.textContent('#statEntries')) >= 5 && (await p.textContent('#statDays')) === '1' && await p.isVisible('#writingChart rect.bar'), 'phone: writing counts and the words-per-week chart', await p.textContent('#stats'));
+  ok(!(await p.$('#statStreak')) && !/streak/i.test(await p.textContent('#tab-insights')), 'phone: no streak anywhere');
   ok(await p.$eval('#moodChart', (e) => e.getBoundingClientRect().width <= 390), 'phone: chart fits the screen');
   await p.check('input[name=range][value="0"]', { force: true });
   ok(await p.isVisible('#moodChart'), 'phone: range switch re-draws the chart');
   await p.evaluate(() => { document.querySelector('#toast').hidden = true; scrollTo(0, 0); });
   await p.screenshot({ path: `${SHOTS}/insights-390.png`, fullPage: true });
 
-  await tab(p, 'home');
-  ok(/10-minute check-in/.test(await p.textContent('#homeHw')), 'phone: open homework shows on home');
-  ok(!/chores/.test(await p.textContent('#homeStarred')), 'phone: covered topic left the starred list');
+  await tab(p, 'sessions'); await p.click('#backSess');
+  ok(/10-minute check-in/.test(await p.textContent('#homeHw')), 'phone: open homework shows on Sessions');
+  ok(!/chores/.test(await p.textContent('#homeStarred')), 'phone: covered topic left the topics list');
   await p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  await p.screenshot({ path: `${SHOTS}/sessions-390.png`, fullPage: true });
+  await tab(p, 'journal');
+  ok(/★ discussed/.test(await p.locator('#journalList [data-note]', { hasText: 'chores' }).textContent()), 'phone: the covered entry stays in the journal, marked as discussed');
+  await tab(p, 'today');
+  ok(/topics? to bring/.test(await p.textContent('#sessLine')) && /homework open/.test(await p.textContent('#sessLine')), 'phone: Today has one quiet line about therapy', await p.textContent('#sessLine'));
   await p.screenshot({ path: `${SHOTS}/home-390.png`, fullPage: true });
   ok(external.length === 0, 'phone: no third-party requests', external.join(' '));
   ok(errors.length === 0, 'phone: no console errors', errors.join(' | '));
   // the Access sign-in runs out: Access answers API calls with a redirect to its sign-in page
   await p.route('**/api/state', (r) => r.fulfill({ status: 302, headers: { location: `https://${DEV.team}/cdn-cgi/access/login/x` } }));
-  await tab(p, 'week'); await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await tab(p, 'journal'); await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await p.waitForSelector('#login:not([hidden])');
-  ok(await p.$eval('#app', (e) => e.hidden) && (await p.textContent('#tab-home')) === '', 'phone: an expired Access sign-in hides and clears the app');
+  ok(await p.$eval('#app', (e) => e.hidden) && (await p.textContent('#todayBelow')) + (await p.textContent('#tab-journal')) === '', 'phone: an expired Access sign-in hides and clears the app');
   ok(/sign-in ran out/.test(await p.textContent('#loginMsg')) && !/therap|session/i.test(await p.textContent('#login')), 'phone: signed-out screen says so, and is neutral');
   await p.screenshot({ path: `${SHOTS}/login-390.png` });
   await p.unroute('**/api/state');
@@ -213,8 +226,11 @@ let draftText = '';
 {
   const { ctx, p, errors, external } = await open(1280, 860);
   await signIn(p);
+  ok(await p.isVisible('#compose') && (await p.$eval('#compose', (e) => e.getBoundingClientRect().width)) > 500, 'desktop: opens on the writing box');
+  await p.screenshot({ path: `${SHOTS}/today-1280.png` });
+  await tab(p, 'sessions');
   const cols = await p.$eval('.home-grid', (e) => getComputedStyle(e).gridTemplateColumns.split(' ').length);
-  ok(cols === 2, 'desktop: home in two columns', cols);
+  ok(cols === 2, 'desktop: topics and homework side by side', cols);
   ok(await p.$eval('#tabs', (e) => getComputedStyle(e).position) !== 'fixed', 'desktop: tabs in the header');
   ok(/10-minute check-in/.test(await p.textContent('#homeHw')), 'desktop: homework visible (same data)');
   await p.screenshot({ path: `${SHOTS}/home-1280.png` });
@@ -225,13 +241,14 @@ let draftText = '';
   await p.click('#saveTherapist');
   await p.waitForFunction(() => document.querySelector('#therapist').value === 'TEST Dr. Example');
   // prep sheet
-  await tab(p, 'home');
-  await p.click('#homePrep');
+  await tab(p, 'sessions');
+  await p.click('#sessPrep');
   await p.waitForSelector('#prep:not([hidden]) h1');
   const prep = await p.textContent('#prep');
   ok(/Sleep schedule/.test(await p.textContent('#prepStarred')), 'desktop: prep sheet lists starred open topic');
   ok(/10-minute check-in/.test(await p.textContent('#prepHw')), 'desktop: prep sheet lists open homework');
-  ok(!/Private thing|private takeaway/.test(prep) && /private item/.test(prep), 'desktop: prep sheet hides private items');
+  ok(!/Private thing|private takeaway/.test(prep), 'desktop: prep sheet hides private items');
+  ok(!(await p.$('#prepOpen')) && !/feeling steady/.test(prep), 'desktop: entries that are not flagged are not on the prep sheet');
   ok(!/chores/.test(prep), 'desktop: covered topic not on prep sheet');
   ok(/TEST Dr\. Example/.test(prep), 'desktop: prep sheet shows therapist name');
   await p.screenshot({ path: `${SHOTS}/prep-1280.png` });
@@ -239,25 +256,25 @@ let draftText = '';
   ok(!(await p.isVisible('#prep .bar')) && !(await p.isVisible('#tabs')), 'desktop: print view hides buttons and nav');
   await p.emulateMedia({ media: 'screen' });
   await p.click('#prepClose');
-  // check off from the week list + homework done
-  await tab(p, 'week');
-  await p.locator('[data-note]', { hasText: 'Sleep schedule' }).locator('[data-act=cover]').click();
-  await p.waitForSelector('#wkCovered [data-note]:has-text("Sleep schedule")');
-  ok(true, 'desktop: check off a topic from This week');
-  await tab(p, 'home');
+  // un-flag from the journal + homework done
+  await tab(p, 'journal');
+  await p.locator('#journalList [data-note]', { hasText: 'Sleep schedule' }).locator('[data-act=star]').click();
+  await p.waitForFunction(() => ![...document.querySelectorAll('#journalList [data-note].starred')].some((e) => /Sleep schedule/.test(e.textContent)));
+  await tab(p, 'sessions');
+  ok(!/Sleep schedule/.test(await p.textContent('#tab-sessions .home-grid')), 'desktop: un-flagging an entry in the journal takes it off the topics');
   while (await p.locator('#homeHw [data-act=done]').count()) {
     const n = await p.locator('#homeHw [data-act=done]').count();
     await p.locator('#homeHw [data-act=done]').first().check();
     await p.waitForFunction((k) => document.querySelectorAll('#homeHw [data-act=done]').length < k, n);
   }
-  ok(true, 'desktop: checking homework done removes it from home');
+  ok(true, 'desktop: checking homework done removes it from Sessions');
   // dark mode
   await tab(p, 'settings');
   await p.check('input[name=theme][value=dark]', { force: true });
   const bg = await p.evaluate(() => getComputedStyle(document.body).backgroundColor);
   ok(bg !== 'rgb(255, 255, 255)' && /rgb\((\d+)/.exec(bg)[1] < 60, 'desktop: dark mode applies', bg);
-  await tab(p, 'home');
-  await p.screenshot({ path: `${SHOTS}/home-1280-dark.png` });
+  await tab(p, 'journal');
+  await p.screenshot({ path: `${SHOTS}/journal-1280-dark.png` });
   await tab(p, 'settings');
   await p.check('input[name=theme][value=auto]', { force: true });
   // insights at desktop width
@@ -273,16 +290,15 @@ let draftText = '';
     await fetch('/api/sessions', { method: 'POST', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: JSON.stringify({ date: t }) });
   });
   await p.reload(); await p.waitForSelector('#app:not([hidden])');
-  ok(/tomorrow/.test(await p.textContent('#nudgePrep')), 'desktop: "Get ready" nudge for a session tomorrow');
-  ok(!(await p.isVisible('#nudgeCheckin')), 'desktop: no check-in nudge (already checked in today)');
+  ok(/Session tomorrow/.test(await p.textContent('#sessLine')) && /Get ready/.test(await p.textContent('#sessLine')), 'desktop: the therapy line says "Get ready" for a session tomorrow', await p.textContent('#sessLine'));
   await p.screenshot({ path: `${SHOTS}/home-1280-nudge.png` });
-  await p.click('#nudgePrepBtn');
+  await p.click('#sessLine');
   await p.waitForSelector('#tab-sessions:not([hidden]) #beforeCard');
   ok(/Tomorrow/.test(await p.textContent('#tab-sessions h2')), 'desktop: Get ready opens the session with the before questions');
   await p.click('#beforeCard [data-before="3"]');
   await p.waitForSelector('#beforeCard [data-before="3"].on');
-  await tab(p, 'home');
-  ok(!(await p.isVisible('#nudgePrep')), 'desktop: nudge gone after a before-session check-in');
+  await tab(p, 'today');
+  ok(!/Get ready/.test(await p.textContent('#sessLine')), 'desktop: "Get ready" gone after the mood going in is logged');
   await tab(p, 'settings');
   ok(external.length === 0, 'desktop: no third-party requests', external.join(' '));
   ok(errors.length === 0, 'desktop: no console errors', errors.join(' | '));
@@ -325,8 +341,8 @@ let draftText = '';
   const priv = (await state()).notes.filter((n) => /TEST private topic/.test(n.text));
   ok(priv.length === 2 && priv.every((n) => n.private), 'features: both answers were added as private', JSON.stringify(priv.map((n) => n.private)));
 
-  // erasing the composer drops the note it had autosaved
-  await tab(p, 'week');
+  // erasing the composer drops the entry it had autosaved
+  await tab(p, 'today');
   await p.fill('#compose', 'TEST will be erased');
   await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });
   await p.fill('#compose', '');
@@ -335,10 +351,10 @@ let draftText = '';
   ok(!(await state()).notes.some((n) => n.text === 'TEST will be erased'), 'features: clearing the composer deletes its autosaved note');
 
   // delete with undo
-  const card = () => p.locator('[data-note]', { hasText: 'TEST private topic one' });
+  const card = () => p.locator('#todayList [data-note]', { hasText: 'TEST private topic one' });
   await card().locator('[data-act=delete]').click();
   await p.waitForFunction(() => ![...document.querySelectorAll('[data-note] .txt')].some((e) => e.textContent === 'TEST private topic one'));
-  ok(/Note deleted/.test(await p.textContent('#toast')) && await p.isVisible('.toast-btn'), 'features: delete shows Undo');
+  ok(/Entry deleted/.test(await p.textContent('#toast')) && await p.isVisible('.toast-btn'), 'features: delete shows Undo');
   await p.click('.toast-btn');
   await card().waitFor();
   await p.waitForTimeout(6500);
@@ -347,16 +363,70 @@ let draftText = '';
   await p.waitForTimeout(6800);
   ok(!(await state()).notes.some((n) => n.text === 'TEST private topic one'), 'features: without Undo the note is deleted after a few seconds');
 
-  // mood tags
-  await tab(p, 'home');
-  await p.click('#checkinCard [data-mood="3"]');
-  await p.check('[data-tag=sleep]');
-  await p.click('#moodSave');
-  await p.waitForFunction(() => /Checked in/.test(document.querySelector('#toast').textContent));
-  ok(JSON.stringify((await state()).moods.at(-1).tags) === '["sleep"]', 'features: check-in saved with a tag');
-  ok(!(await p.isChecked('[data-tag=sleep]')), 'features: tag boxes clear after saving');
+  // mood and tags are part of an entry
+  await p.fill('#compose', 'TEST tagged entry');
+  await p.click('#composeMore summary');
+  await p.click('#composeMood [data-cmood="3"]');
+  await p.check('#composeTags [data-ctag=sleep]');
+  await p.click('#composeAdd');
+  await p.waitForFunction(() => /Saved to your journal/.test(document.querySelector('#toast').textContent));
+  const tagged = (await state()).notes.find((n) => n.text === 'TEST tagged entry');
+  ok(tagged && tagged.mood === 3 && JSON.stringify(tagged.tags) === '["sleep"]', 'features: entry saved with a mood and a tag', JSON.stringify(tagged));
+  ok(!(await p.isChecked('#composeTags [data-ctag=sleep]')) && !(await p.$('#composeMood .on')), 'features: mood and tag clear after saving');
   await tab(p, 'insights');
   ok(/Sleep/.test(await p.textContent('#tagList')), 'features: Insights shows mood by tag');
+
+  // back-dating: pick a day in the calendar and write for it
+  const dayOfMs = (ms) => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
+  await tab(p, 'journal');
+  await p.click('#calPrev');
+  await p.click('#cal [data-cal$="-15"]');
+  const past = await p.getAttribute('#cal .day.sel', 'data-cal');
+  ok(/Nothing written on this day/.test(await p.textContent('#journalList')), 'features: an empty day says so');
+  await p.click('#journalList [data-write]');
+  ok(await p.isVisible('#compose') && (await p.inputValue('#composeDay')) === past, 'features: "Write for this day" opens the writing box with that date');
+  await p.fill('#compose', 'TEST back-dated ibis entry');
+  await p.click('#composeAdd');
+  await p.waitForFunction(() => /Saved to /.test(document.querySelector('#toast').textContent));
+  const backNote = (await state()).notes.find((n) => n.text === 'TEST back-dated ibis entry');
+  ok(backNote && dayOfMs(backNote.created_at) === past && (await p.inputValue('#composeDay')) === '', 'features: the entry is saved on that day, and the date box resets', backNote && dayOfMs(backNote.created_at));
+  await tab(p, 'journal');
+  ok(/ibis/.test(await p.textContent('#journalList')) && await p.isVisible(`#cal [data-cal="${past}"].has`), 'features: it shows in the journal on that day');
+  // change its mood and its date while editing
+  await p.click('#journalList [data-act=edit]');
+  await p.click('#journalList [data-emood="5"]');
+  await p.waitForSelector('#journalList [data-emood="5"].on');
+  const moved = past.slice(0, 8) + '14';
+  await p.fill('#journalList [data-eday]', moved);
+  await p.waitForFunction(() => /Moved to/.test(document.querySelector('#toast').textContent));
+  const after = (await state()).notes.find((n) => n.id === backNote.id);
+  ok(after.mood === 5 && dayOfMs(after.created_at) === moved && (await p.getAttribute('#cal .day.sel', 'data-cal')) === moved && /ibis/.test(await p.textContent('#journalList')), 'features: editing can set the mood and move the entry to another day', JSON.stringify([after.mood, dayOfMs(after.created_at)]));
+  await p.click('#journalList [data-act=edit]');
+  await p.waitForFunction(() => !document.querySelector('#journalList textarea'));
+
+  // an old check-in (from before mood was part of an entry) shows in the journal on its day; on this day
+  const monthAgo = await p.evaluate(async () => {
+    const H = { 'x-notes': '1', 'content-type': 'application/json' };
+    await fetch('/api/moods', { method: 'POST', headers: H, body: JSON.stringify({ score: 2, note: 'TEST old check-in osprey', tags: ['work'] }) });
+    const today = (await (await fetch('/api/state')).json()).today, d = +today.slice(8, 10);
+    const t = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 2, d));
+    if (t.getUTCDate() !== d) return null;
+    const day = t.toISOString().slice(0, 10);
+    await fetch('/api/notes', { method: 'POST', headers: H, body: JSON.stringify({ text: 'TEST a month ago kestrel', day }) });
+    return day;
+  });
+  await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  if (monthAgo) {
+    ok(/A month ago/.test(await p.textContent('#onThisDay')) && /kestrel/.test(await p.textContent('#onThisDay')), 'features: Today shows what was written on this day a month ago');
+    await p.click('#onThisDay [data-day]');
+    ok(await p.isVisible('#tab-journal') && (await p.getAttribute('#cal .day.sel', 'data-cal')) === monthAgo && /kestrel/.test(await p.textContent('#journalList')), 'features: tapping it opens the journal on that day');
+  } else out.push('SKIP on this day (no such day last month)');
+  await tab(p, 'journal'); await tab(p, 'journal'); // a second tap goes back to this month
+  const oldCheckin = p.locator('#journalList .checkin', { hasText: 'osprey' });
+  ok(/2 · Low/.test(await oldCheckin.textContent()) && /Work/.test(await oldCheckin.textContent()), 'features: an old check-in shows in the journal on its day');
+  ok((await state()).insights.total === 3, 'features: moods from entries and old check-ins are counted together', (await state()).insights.total);
+  await hideToast();
+  await p.screenshot({ path: `${SHOTS}/journal-checkin-390.png`, fullPage: true });
 
   // restore from a backup file, then use an earlier summary version
   const today = (await state()).today;
@@ -377,6 +447,14 @@ let draftText = '';
   await p.click('.result');
   await p.waitForSelector('#tab-sessions:not([hidden]) #summaryText');
   ok((await p.inputValue('#discussed')) === 'TEST restored walrus talk' && await p.isHidden('#search'), 'features: a search result opens its session');
+  await p.click('#searchBtn');
+  await p.fill('#q', 'ibis');
+  await p.waitForSelector('.result');
+  ok(/^Entry/.test(await p.textContent('.result .meta')), 'features: search finds a journal entry');
+  await p.click('.result');
+  ok(await p.isVisible('#tab-journal') && await p.isVisible('#journalList [data-note].flash') && /ibis/.test(await p.textContent('#journalList [data-note].flash')), 'features: the result opens the journal on that day with the entry marked');
+  await p.click('#searchBtn'); await p.fill('#q', 'walrus restored'); await p.click('.result');
+  await p.waitForSelector('#tab-sessions:not([hidden]) #summaryText');
   await p.click('#versions > summary');
   await p.waitForSelector('#versionList [data-ver]');
   await p.click('#versionList [data-act=restore]');
@@ -404,7 +482,7 @@ let draftText = '';
   ok((await p.inputValue('#discussed')) === 'TEST typed after the session ended' && (await state()).sessions.find((s) => s.id === 900001).discussed === 'TEST typed after the session ended', 'features: after signing back in, the text is saved and the session is still open');
 
   // signed out just as "Keep private" is ticked in the composer: the note is still added as private
-  await tab(p, 'week');
+  await tab(p, 'today');
   await p.fill('#compose', 'TEST composer heron');
   await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });
   await signOutAccess();
@@ -412,9 +490,9 @@ let draftText = '';
   await p.waitForSelector('#login:not([hidden])', { timeout: 8000 });
   await signInAccess(); await p.click('#signInBtn');
   await p.waitForSelector('#app:not([hidden])');
-  await tab(p, 'week');
+  await tab(p, 'today');
   await p.click('#composeAdd');
-  await p.waitForFunction(() => /Note added/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+  await p.waitForFunction(() => /Saved to your journal/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
   const heron = (await state()).notes.find((n) => n.text === 'TEST composer heron');
   ok(heron && heron.private === 1, 'features: "Keep private" ticked while signed out still makes the note private', heron && heron.private);
   await tab(p, 'sessions');
@@ -426,9 +504,9 @@ let draftText = '';
   await p.waitForFunction(() => /Sessions repeat/.test(document.querySelector('#toast').textContent));
   const st7 = await state();
   const weekOut = new Date(Date.parse(today + 'T12:00:00Z') + 7 * 864e5).toISOString().slice(0, 10);
-  ok(st7.settings.repeat_every === 7 && st7.week.nextSession && st7.week.nextSession.date === weekOut, 'features: weekly repeat adds the next session a week out', st7.week.nextSession && st7.week.nextSession.date);
-  await tab(p, 'home');
-  ok(!/No upcoming/.test(await p.textContent('#nextLine')), 'features: Home shows the added session');
+  ok(st7.settings.repeat_every === 7 && st7.nextSession && st7.nextSession.date === weekOut, 'features: weekly repeat adds the next session a week out', st7.nextSession && st7.nextSession.date);
+  await tab(p, 'today');
+  ok(/Next session/.test(await p.textContent('#sessLine')), 'features: Today shows the added session');
   await tab(p, 'settings');
   await p.check('input[name=repeat][value="0"]', { force: true });
   await p.waitForFunction(() => /no longer repeat/.test(document.querySelector('#toast').textContent));

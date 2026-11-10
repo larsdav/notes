@@ -1,7 +1,7 @@
 // Unit tests for the pure logic: carry-over, prep sheet, privacy in the AI prompt, sessions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, weekView, prepSheet, buildSummaryPrompt, extractText, isQuotaError, SYSTEM_PROMPT, streakInfo, moodByDay, beforeAfter, topWords, insights, moodSince, cleanTags, tagInsights, nextRepeatDate, cleanBackup } from '../src/logic.js';
+import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, topics, atDay, monthsBack, onThisDay, writingStats, moodPoints, prepSheet, buildSummaryPrompt, extractText, isQuotaError, SYSTEM_PROMPT, moodByDay, beforeAfter, topWords, insights, moodSince, cleanTags, tagInsights, nextRepeatDate, cleanBackup } from '../src/logic.js';
 
 // Chicago noon on a day, as epoch ms (CDT/CST handled by picking UTC 17:00/18:00, both still that day)
 const at = (day, hh = 12) => Date.parse(`${day}T${String(hh + 5).padStart(2, '0')}:00:00Z`);
@@ -30,50 +30,68 @@ test('last held / next session', () => {
   assert.equal(nextSession([], [], '2026-10-25'), null);
 });
 
-test('carry-over: open notes from before the last session carry over, covered ones drop off', () => {
-  const sessions = [ses(1, '2026-10-20', { discussed: 'TEST' })];
-  const notes = [
-    note(1, '2026-10-15'),                                                            // open, before -> carried
-    note(2, '2026-10-16', { covered_at: at('2026-10-20'), covered_session_id: 1 }),  // covered at last session -> covered list
-    note(3, '2026-10-22'),                                                            // new since
-    note(4, '2026-10-23', { starred: 1 }),                                            // new, starred -> first
-    note(5, '2026-10-10', { covered_at: at('2026-10-12') }),                         // covered long ago -> hidden
-    note(6, '2026-10-20'),                                                            // same day as session, open -> carried
-  ];
-  const w = weekView(notes, sessions, [], '2026-10-25');
-  assert.deepEqual(w.fresh.map((n) => n.id), [4, 3]);
-  assert.deepEqual(w.carried.map((n) => n.id), [1, 6]);
-  assert.deepEqual(w.covered.map((n) => n.id), [2]);
-  assert.equal(w.lastSession.id, 1);
-  // next session happens and covers note 4 only: 1, 3, 6 carry over
-  const s2 = [...sessions, ses(2, '2026-10-27', { discussed: 'TEST' })];
-  const n2 = notes.map((n) => (n.id === 4 ? { ...n, covered_at: at('2026-10-27'), covered_session_id: 2 } : n));
-  const w2 = weekView(n2, s2, [], '2026-10-28');
-  assert.deepEqual(w2.fresh.map((n) => n.id), []);
-  assert.deepEqual(w2.carried.map((n) => n.id).sort(), [1, 3, 6]);
-  assert.deepEqual(w2.covered.map((n) => n.id), [4]);
+test('topics for the next session: flagged entries not yet covered, oldest first', () => {
+  const notes = [note(1, '2026-10-15'), note(2, '2026-10-16', { starred: 1, covered_at: at('2026-10-20'), covered_session_id: 1 }), note(4, '2026-10-23', { starred: 1 }), note(3, '2026-10-22', { starred: 1, private: 1 })];
+  assert.deepEqual(topics(notes).map((n) => n.id), [3, 4]); // an unflagged entry is just a journal entry
+  assert.deepEqual(topics([]), []);
 });
 
-test('no sessions yet: every open note is new', () => {
-  const w = weekView([note(1, '2026-10-01'), note(2, '2026-10-24', { starred: 1 })], [], [], '2026-10-25');
-  assert.deepEqual(w.fresh.map((n) => n.id), [2, 1]);
-  assert.equal(w.carried.length, 0);
+test('back-dating: an entry for another day lands on that Chicago day, at the same time of day', () => {
+  const now = Date.parse('2026-11-10T21:15:30Z'); // 3:15 PM CST
+  assert.equal(toLocal(atDay('2026-11-03', now)), '2026-11-03T15:15');
+  assert.equal(toLocal(atDay('2026-07-04', now)), '2026-07-04T15:15'); // CDT that day
+  assert.equal(dayOf(atDay('2026-11-10', now)), '2026-11-10');
+  // 2:30 AM doesn't exist on the spring-forward day: still that day
+  assert.equal(dayOf(atDay('2026-03-08', Date.parse('2026-11-10T08:30:00Z'))), '2026-03-08');
+  // late evening stays on the chosen day, not the next UTC day
+  assert.equal(toLocal(atDay('2026-01-31', Date.parse('2026-11-11T05:45:00Z'))), '2026-01-31T23:45');
 });
 
-test('prep sheet: starred first, open next, open homework, private items hidden and counted', () => {
+test('on this day: a month, six months and whole years ago', () => {
+  const today = '2026-10-25';
+  const notes = [note(1, '2026-09-25'), note(2, '2026-04-25'), note(3, '2025-10-25'), note(4, '2023-10-25'), note(5, '2026-10-24'), note(6, '2025-10-25', { created_at: at('2025-10-25', 8) })];
+  const o = onThisDay(notes, today);
+  assert.deepEqual(o.map((g) => [g.label, g.day, g.notes.map((n) => n.id)]), [['A month ago', '2026-09-25', [1]], ['Six months ago', '2026-04-25', [2]], ['A year ago', '2025-10-25', [6, 3]], ['3 years ago', '2023-10-25', [4]]]);
+  assert.deepEqual(onThisDay([], today), []);
+  assert.equal(monthsBack('2026-03-31', 1), null); // no February 31st
+  assert.equal(monthsBack('2026-03-28', 1), '2026-02-28');
+  assert.equal(monthsBack('2024-02-29', 12), null);
+  assert.equal(monthsBack('2026-01-15', 6), '2025-07-15');
+});
+
+test('writing counts: entries, words, days written and words per week', () => {
+  const today = '2026-10-25'; // a Sunday
+  const notes = [note(1, '2026-10-25', { text: 'one two three' }), note(2, '2026-10-25', { text: 'four' }), note(3, '2026-10-24', { text: 'five six' }), note(4, '2026-09-01', { text: 'old  entry\nhere' })];
+  const w = writingStats(notes, today, 4);
+  assert.equal(w.entries, 4); assert.equal(w.words, 9); assert.equal(w.days, 3); assert.equal(w.days30, 2);
+  assert.deepEqual(w.byWeek, [{ start: '2026-10-04', words: 0, entries: 0 }, { start: '2026-10-11', words: 0, entries: 0 }, { start: '2026-10-18', words: 2, entries: 1 }, { start: '2026-10-25', words: 4, entries: 2 }]);
+  assert.deepEqual(writingStats([], today, 2).byWeek.map((b) => b.words), [0, 0]);
+});
+
+test('every mood: check-ins plus the mood on an entry, which is private when its entry is', () => {
+  const notes = [note(1, '2026-10-24', { mood: 4, tags: ['sleep'] }), note(2, '2026-10-25', { mood: null }), note(3, '2026-10-25', { mood: 2, private: 1, tags: [] })];
+  const moods = [{ id: 9, day: '2026-10-25', score: 5, note: 'x', private: 0, session_id: null, phase: null, created_at: at('2026-10-25', 9), tags: [] }];
+  const all = moodPoints(notes, moods);
+  assert.deepEqual(all.map((m) => [m.id, m.day, m.score, m.private]), [['n1', '2026-10-24', 4, 0], [9, '2026-10-25', 5, 0], ['n3', '2026-10-25', 2, 1]]);
+  assert.deepEqual(all[0].tags, ['sleep']);
+  assert.equal(moodSince(all, '2026-10-20', '2026-10-25').n, 2); // the private one is hidden and counted
+  assert.equal(insights(all, notes, [], '2026-10-25').total, 3);
+});
+
+test('prep sheet: flagged topics, open homework, private items hidden and counted', () => {
   const sessions = [ses(1, '2026-10-20', { discussed: 'TEST' }), ses(2, '2026-10-27')];
   const notes = [note(1, '2026-10-21', { starred: 1 }), note(2, '2026-10-22'), note(3, '2026-10-22', { starred: 1, private: 1 }), note(4, '2026-10-23', { private: 1 }), note(5, '2026-10-19', { covered_at: at('2026-10-20') })];
   const items = [item(1, 1, 'homework'), item(2, 1, 'homework', { done: 1 }), item(3, 1, 'homework', { private: 1 }), item(4, 1, 'takeaway')];
   const p = prepSheet(notes, sessions, items, '2026-10-25', 'TEST Therapist');
   assert.deepEqual(p.starred.map((n) => n.id), [1]);
-  assert.deepEqual(p.open.map((n) => n.id), [2]);
+  assert.equal('open' in p, false); // an unflagged entry is not a topic
   assert.deepEqual(p.homework.map((h) => h.id), [1]);
   assert.equal(p.homework[0].from, '2026-10-20');
-  assert.equal(p.hiddenPrivate, 3); // notes 3, 4 and homework 3
+  assert.equal(p.hiddenPrivate, 2); // flagged note 3 and homework 3 (note 4 is private but not a topic)
   assert.equal(p.next.id, 2);
   assert.equal(p.therapist, 'TEST Therapist');
   const all = JSON.stringify(p);
-  assert.ok(!all.includes('TEST note 3') && !all.includes('TEST note 4') && !all.includes('TEST homework 3'), 'no private text anywhere in the prep payload');
+  assert.ok(!all.includes('TEST note 2') && !all.includes('TEST note 3') && !all.includes('TEST note 4') && !all.includes('TEST homework 3'), 'no private text anywhere in the prep payload');
 });
 
 test("prep sheet: the next session's own text (private or not) is not in the payload", () => {
@@ -132,31 +150,8 @@ test('free-allocation errors are recognised', () => {
   assert.ok(!isQuotaError(''));
 });
 
-// ---------- mood check-ins, streaks, insights ----------
+// ---------- mood, insights ----------
 const mood = (id, day, score, o = {}) => ({ id, day, score, note: '', private: 0, session_id: null, phase: null, created_at: at(day) + id, ...o });
-
-test('streak: consecutive Chicago days with a check-in or a note', () => {
-  const today = '2026-10-25';
-  assert.deepEqual(streakInfo([], [], today), { current: 0, longest: 0, today: false, checkedInToday: false });
-  // check-ins on 23 and 24, a note today -> 3 days, alive and logged today (but no mood today)
-  let s = streakInfo([mood(1, '2026-10-23', 3), mood(2, '2026-10-24', 4)], [note(1, '2026-10-25')], today);
-  assert.deepEqual(s, { current: 3, longest: 3, today: true, checkedInToday: false });
-  // nothing yet today: a streak ending yesterday is still alive
-  s = streakInfo([mood(1, '2026-10-23', 3), mood(2, '2026-10-24', 4)], [], today);
-  assert.equal(s.current, 2); assert.equal(s.today, false);
-  // a gap of a whole day breaks it; longest remembers the older run
-  s = streakInfo([mood(1, '2026-10-10', 3), mood(2, '2026-10-11', 3), mood(3, '2026-10-12', 3), mood(4, '2026-10-23', 4)], [], today);
-  assert.equal(s.current, 0); assert.equal(s.longest, 3);
-  // several check-ins on one day count once; future days are ignored
-  s = streakInfo([mood(1, today, 2), mood(2, today, 5), mood(3, '2026-10-26', 3)], [], today);
-  assert.deepEqual(s, { current: 1, longest: 1, today: true, checkedInToday: true });
-  // across the fall-back DST change and a month boundary
-  s = streakInfo([mood(1, '2026-10-31', 3), mood(2, '2026-11-01', 3), mood(3, '2026-11-02', 3)], [], '2026-11-02');
-  assert.equal(s.current, 3);
-  // a note written at 11:30 PM Chicago counts for that day, not the next UTC day
-  s = streakInfo([mood(1, '2026-10-25', 3)], [{ ...note(9, '2026-10-24'), created_at: Date.parse('2026-10-25T04:30:00Z') }], today);
-  assert.equal(s.current, 2);
-});
 
 test('mood by day: daily averages, oldest first', () => {
   const r = moodByDay([mood(1, '2026-10-24', 2), mood(2, '2026-10-22', 5), mood(3, '2026-10-24', 3)]);
@@ -192,7 +187,7 @@ test('insights bundle: 7-day averages and totals', () => {
   const moods = [mood(1, '2026-10-25', 4), mood(2, '2026-10-20', 2), mood(3, '2026-10-15', 1), mood(4, '2026-10-12', 3)];
   const I = insights(moods, [note(1, '2026-10-25', { text: 'TEST chores chores' })], [], today);
   assert.equal(I.avg7, 3); assert.equal(I.avgPrev7, 2); assert.equal(I.total, 4);
-  assert.equal(I.streak.current, 1); assert.equal(I.byDay.length, 4);
+  assert.equal(I.writing.entries, 1); assert.equal(I.writing.words, 3); assert.equal(I.byDay.length, 4);
   assert.deepEqual(I.words.map((x) => x.word), ['chores', 'test']);
   assert.equal(insights([], [], [], today).avg7, null);
 });
@@ -281,7 +276,7 @@ test('reminder the evening before a session: says there is one and how much is w
   const m = sessionReminder(notes, sessions, items, '2026-11-10', 'https://notes.example');
   assert.equal(m.for, '2026-11-11');
   assert.equal(m.subject, 'Notes: a session tomorrow');
-  assert.match(m.text, /Waiting in Notes: 2 open topics \(1 starred\) and 1 homework item\./);
+  assert.match(m.text, /Waiting in Notes: 1 topic to bring and 1 homework item\./);
   assert.match(m.html, /https:\/\/notes\.example/);
   for (const out of [m.subject, m.text, m.html]) assert.equal(/SECRET|therap/i.test(out), false);
   // not the evening before: nothing

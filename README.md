@@ -1,7 +1,7 @@
 # Notes
 
-A private, single-user notes app for preparing for and writing up weekly sessions, plus an optional
-AI-drafted summary to share. Live at https://weekly-notes.therealdavidlarsen.workers.dev. It is installable
+A private, single-user journal: you write dated entries, read them back by day and month, and (in one section) prepare
+for and write up weekly sessions, with an optional AI-drafted summary to share. Live at https://weekly-notes.therealdavidlarsen.workers.dev. It is installable
 as an Android Chrome app ("Install app"), and it works on a computer too.
 
 Sign-in is [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/policies/access/): you enter your
@@ -12,48 +12,48 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 
 ## What it does
 
-- **Home:** open homework, starred "bring to session" topics, a **Next session prep** button and a big **Add a note** button.
-  - **Check-in:** tap a mood from 1 (rough) to 5 (great), optionally tag it (sleep, work, family, relationship,
-    health, money, friends, exercise), add an optional one-line note, and optionally keep it private.
-    You can check in as many times a day as you like.
-  - **Streak:** the number of consecutive days (America/Chicago) with a check-in or a note. It stays alive until the
-    end of today if you logged something yesterday.
-  - **In-app reminders only:** a "Check in today" nudge when you haven't checked in today, and a "Get ready" nudge
-    when a session is today or tomorrow and you haven't logged your mood going in. Nothing is pushed or sent; you
-    only see them when you open the app.
-- **This week:** notes autosave as you type (Gboard's mic works in the text box). Each note has:
-  - a star for **Bring to session**
-  - **Keep private**
-  - a check-off for when it's covered
-  - edit and delete
-
-  Times are shown in America/Chicago. Open notes from before the last session show under **Carried over**
-  until you check them off.
-- **Sessions:** one per date. Each session has:
+- **Today** (the page it opens on): the date and one large writing box. It autosaves as you type (Gboard's mic works in
+  it), and **Save entry** finishes the entry and clears the box. You can write as many entries a day as you like, up to
+  20,000 characters each.
+  - Under the box: **★ Bring to session** and **Keep private**.
+  - **Mood, tags and date** is folded away and all optional: a mood from 1 (rough) to 5 (great), tags (sleep, work,
+    family, relationship, health, money, friends, exercise), and a date other than today for writing about an earlier
+    day (never a future one).
+  - Below: one quiet line about the next session (date, topics flagged, homework open; it says **Get ready** when the
+    session is today or tomorrow and you haven't logged your mood going in), **Earlier today**, and **On this day**
+    (what you wrote a month ago, six months ago and in earlier years).
+  - There is no check-in card, streak or "check in today" nudge. Nothing is pushed or sent.
+- **Journal:** a month calendar with a dot on every day you wrote, and that month's entries grouped by day. Arrows move
+  between months; tapping a day shows just that day, with **Write for this day** to add a back-dated entry. Each entry
+  shows its time, mood and tags, and has **☆ Session** (bring to session), **Private**, **Edit** (text, mood, tags and
+  date, autosaved) and **Delete**. Check-ins made before mood became part of an entry stay, and show on their day.
+- **Sessions:** topics to bring (the entries you flagged), open homework, the prep sheet, and the sessions themselves,
+  one per date. Each session has:
   - **Before the session:** mood going in (1 to 5) and guided questions ("What's weighing on me this week?",
     "What do I want from this session?", "Anything I've been putting off bringing up?"). **Add as topic** turns an
-    answer into a starred note in This week with one tap.
-  - **Topics covered**, which checks off notes
+    answer into a journal entry flagged for the session with one tap.
+  - **Topics covered**: check off the flagged entries you talked about. They stay in the journal, marked as
+    discussed; the rest stay flagged for next time. An entry you never flag is never a "topic".
   - **What we discussed** (autosaves, and can be kept private)
   - **After the session:** mood coming out and guided questions ("What stuck with me?", "What will I try before
     next time?", "Anything else I want to remember?"). **Add as takeaway** or **Add as homework** files the answer
     below with one tap. A new before or after mood replaces the earlier one for that session.
   - **Key takeaways**
-  - **Homework and goals**, which stay on Home until checked
+  - **Homework and goals**, which stay on the Sessions page until checked
   - **Summary for Shelbi**
-- **Insights:** plain counting and inline SVG charts, worked out from your own data (no AI, nothing sent):
-  current and longest streak, 7-day average mood, mood over time (30 days, 90 days or all), mood before vs after
-  each session with the average change, mood by tag (compared with your usual once a tag has 3 check-ins), the
-  words that come up most in your notes (counted once per note, common words left out), and recent check-ins.
-- **Search** (magnifier in the header): finds notes, "what we discussed", summaries, takeaways, homework and
+- **Insights:** plain counting and inline SVG charts, worked out from your own data (no AI, nothing sent): entries,
+  days written in the last 30 and words in all; words per week for the last 12 weeks; the words that come up most
+  (counted once per entry, common words left out); and mood only where you logged it: mood over time (30 days, 90
+  days or all), mood by tag (compared with your usual once a tag has 3), and mood before vs after each session.
+- **Search** (magnifier in the header): finds entries, "what we discussed", summaries, takeaways, homework and old
   check-in notes. Every word must match. It searches what the app has already loaded, so nothing new is sent.
-  Tapping a result opens its session, or the note in This week.
-- **Undo:** deleting a note, takeaway, homework or check-in shows **Undo** for 6 seconds instead of an "are you
+  Tapping a result opens its session, or the journal on that entry's day.
+- **Undo:** deleting an entry, takeaway, homework or check-in shows **Undo** for 6 seconds instead of an "are you
   sure?" box. Signing out or leaving the app sends the delete right away.
 - **Signed out mid-typing:** if the Access sign-in runs out while you type, the text stays in memory (never on the
   device). **Sign in** opens the Access sign-in in a new tab; when you come back, the text is saved, on the same screen.
-- **Prep sheet:** starred and open topics, open homework, and your mood since the last session (average, low,
-  high and any check-in notes). It's printable, and it leaves out private items, including private check-ins.
+- **Prep sheet:** the entries flagged for the session, open homework, and your mood since the last session (average,
+  low and high, where you logged one). It's printable, and it leaves out private items.
 - **Summary for Shelbi:**
   - Shows a note on what gets sent and a link to [Cloudflare's data-usage policy](https://developers.cloudflare.com/workers-ai/platform/data-usage/).
   - Has a per-item include list, with private items locked out, and a tone choice (warm, short or detailed).
@@ -68,8 +68,8 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   - **Sign-in:** shows the email you're signed in with, and **Sign out** (ends the Access sign-in in this browser)
   - light/dark/auto theme
   - **AI connection** (only shown once it is set up, see below): one switch, off by default, that lets an AI
-    assistant you have connected read your non-private notes and add a note
-  - **Download my data** (JSON, including check-ins with tags and summary versions) and **Restore from a backup**.
+    assistant you have connected read your non-private entries and add one
+  - **Download my data** (JSON, including each entry's mood and tags, old check-ins and summary versions) and **Restore from a backup**.
     Restore only adds rows that are missing (same ids); it never changes or removes anything, and rows that don't
     pass the same checks as the app are skipped and counted.
 
@@ -77,13 +77,15 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 
 - One Cloudflare Worker (`src/worker.js`) serves the static files from `public/`. `scripts/build.mjs` inlines
   them into the bundle, and esbuild produces `dist/worker.js`. The Worker also serves the JSON API.
-- D1 database `weekly-notes` (`schema.sql`): notes, therapy_sessions, items, mood_checkins, mood_tags,
-  summary_versions, settings, ai_usage.
+- D1 database `weekly-notes` (`schema.sql`): notes (the journal entries), entry_mood, entry_tags, therapy_sessions,
+  items, mood_checkins, mood_tags, summary_versions, settings, ai_usage. An entry's day is the Chicago day of its
+  `created_at`; a back-dated entry gets a `created_at` on that day. The Worker creates `entry_mood` and `entry_tags`
+  itself if they are missing, so this change needs no schema step before a deploy.
 - Workers AI binding `AI`, model `@cf/openai/gpt-oss-120b`. A draft costs about 20 to 28 neurons; the free
   allowance is 10,000 per day, which resets at midnight UTC (7 PM Central in summer, 6 PM in winter). The app allows 20 drafts per day.
-- Pure logic lives in `src/logic.js`: carry-over, the prep sheet, the AI prompt builder, and the
-  streak and insight counting (`streakInfo`, `moodByDay`, `beforeAfter`, `topWords`, `tagInsights`, `insights`,
-  `moodSince`), repeating sessions (`nextRepeatDate`) and backup checking (`cleanBackup`). `src/access.js` checks the
+- Pure logic lives in `src/logic.js`: session topics, back-dating (`atDay`), `onThisDay`, the prep sheet, the AI prompt
+  builder, and the counting for Insights (`writingStats`, `moodPoints`, `moodByDay`, `beforeAfter`, `topWords`,
+  `tagInsights`, `insights`, `moodSince`), repeating sessions (`nextRepeatDate`) and backup checking (`cleanBackup`). `src/access.js` checks the
   Cloudflare Access token with WebCrypto and no libraries. `src/mcp.js` is the AI connection (below). Unit tests are
   in `test/logic.test.mjs`, `test/access.test.mjs` and `test/mcp.test.mjs`.
 - No frameworks, no third-party requests, no analytics. The service worker caches static files only, never `/api/`.
@@ -126,19 +128,19 @@ stateless (one JSON answer per POST, no sessions or streams).
 
 | Tool | What it gives |
 | --- | --- |
-| `get_overview` | next and last session, starred topics, open notes, open homework, recent mood, frequent words |
-| `list_notes` | notes, newest first; optional `from` / `to` days, `open_only`, `limit` |
-| `search` | word search across notes, sessions, summaries, takeaways, homework and mood notes |
-| `list_sessions` | sessions in full: discussed, takeaways, homework, summary, mood before and after, topics covered |
-| `get_mood` | check-ins with tags and notes, average per day and per tag |
-| `add_note` | saves a new, non-private note (optionally starred for the next session) |
+| `get_overview` | the five latest entries, next and last session, entries flagged for the session, open homework, recent mood, frequent words |
+| `list_entries` | journal entries in full, newest first, with mood and tags; optional `from` / `to` days, `tag`, `limit` |
+| `search` | word search across entries, sessions, summaries, takeaways, homework and old check-in notes |
+| `list_sessions` | sessions in full: discussed, takeaways, homework, summary, mood before and after, entries covered |
+| `get_mood` | every mood logged (on entries and old check-ins) with tags, average per day and per tag |
+| `add_entry` | saves a new, non-private entry (optionally with a mood, or flagged for the next session) |
 
 **What the AI can and can't do**
 
-- It never gets anything marked **Keep private**: private notes, takeaways, homework and check-ins, and "what we
-  discussed" text that is kept private. They are removed in one place (`aiVisible`) before any tool runs. It never gets
+- It never gets anything marked **Keep private**: private entries (and their mood and tags), takeaways, homework and
+  check-ins, and "what we discussed" text that is kept private. They are removed in one place (`aiVisible`) before any tool runs. It never gets
   the therapist's name either.
-- It can add a note. It cannot edit, check off or delete anything, and it has no access to settings, backups or export.
+- It can add an entry. It cannot edit, flag, check off or delete anything, and it has no access to settings, backups or export.
 - **It is off until you turn it on:** Settings → AI connection. While that switch is off every tool answers
   "turned off" and reads nothing. A backup can't turn it on.
 - What it reads goes to the assistant's company (Anthropic for Claude), under their terms, not Cloudflare's.
@@ -205,7 +207,7 @@ Service credentials), add a **Service Auth** rule for it to the Access applicati
 `test/api.mjs`: `draft` (real AI drafts from fake notes).
 
 **If the live database already holds real notes, run only the smoke test.** `api.mjs` and `ui.mjs` delete all
-notes and sessions and overwrite settings. `test/smoke.mjs` reads the app, adds one TEST check-in at a time and
+notes and sessions and overwrite settings. `test/smoke.mjs` reads the app, adds one TEST check-in or private TEST entry at a time and
 deletes it by id, never prints content and takes no screenshots:
 
 ```sh
