@@ -253,3 +253,16 @@ mark { background: var(--accent-soft); color: inherit; border-radius: 3px; paddi
 .cal .day.sel::after { background: var(--accent-ink); }
 .cal .day:disabled { opacity: .35; cursor: default; }
 .cal .day:hover:not(:disabled) { border-color: var(--accent); }
+
+/* passages, AI marks, own tags, month view */
+mark.passage { background: color-mix(in srgb, var(--star) 22%, transparent); box-shadow: none; border-bottom: 2px solid var(--star); padding: 0; border-radius: 0; }
+.tag.ai { color: var(--accent); border: 1px solid currentColor; }
+.icon-btn.ai { font-weight: 650; font-size: .85rem; }
+.icon-btn.on.ai { color: var(--accent); }
+.pill .x { font: inherit; font-size: 1.1rem; line-height: 1; background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 .1rem; min-width: 24px; min-height: 24px; }
+.pill .x:hover { color: var(--danger); }
+.month-txt { white-space: pre-wrap; overflow-wrap: anywhere; margin: .2rem 0 1.1rem; line-height: 1.6; }
+#trashList .list > li, #aiLog .list > li { align-items: center; }
+#trashList .txt { max-height: 6.5rem; overflow: hidden; }
+
+.prep .bar { flex-wrap: wrap; align-items: center; }

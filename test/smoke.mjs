@@ -78,7 +78,7 @@ for (const [w, h, label] of [[390, 844, 'phone'], [1280, 860, 'desktop']]) {
   const left = await p.evaluate(async (text) => {
     const Hh = { 'x-notes': '1', 'content-type': 'application/json' };
     const s = await (await fetch('/api/state')).json();
-    for (const x of s.notes.filter((n) => n.text === text)) await fetch('/api/notes/' + x.id, { method: 'DELETE', headers: Hh, body: '{}' });
+    for (const x of s.notes.filter((n) => n.text === text)) await fetch('/api/notes/' + x.id, { method: 'DELETE', headers: Hh, body: '{"discard":true}' });
     return (await (await fetch('/api/state')).json()).notes.filter((n) => /^TEST smoke/.test(n.text)).length;
   }, `TEST smoke ${label}`);
   ok(left === 0, `${label}: TEST entry deleted`);

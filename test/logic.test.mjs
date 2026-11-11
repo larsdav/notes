@@ -224,9 +224,13 @@ test('AI prompt falls back to warm for an unknown or prototype tone name', () =>
   assert.equal(buildSummaryPrompt({ session: s, tone: 'short' }).tone, 'short');
 });
 
-test('mood tags: known tags only, once each; per-tag average against the overall one', () => {
-  assert.deepEqual(cleanTags(['work', 'sleep', 'work', 'nope', '__proto__']), ['sleep', 'work']);
+test('tags: any tag of the right shape, once each, tidied; per-tag average against the overall one', () => {
+  assert.deepEqual(cleanTags(['Work', ' sleep ', 'work', 'dog   walks', 'José', '__proto__', '<b>', 'a,b', '', '-x', 7, null, 'x'.repeat(25)]), ['dog walks', 'josé', 'sleep', 'work']);
   assert.deepEqual(cleanTags('sleep'), []);
+  assert.equal(cleanTags(Array.from({ length: 30 }, (_, i) => 'tag ' + i)).length, 12);
+  assert.equal(cleanTag('x'.repeat(24)), 'x'.repeat(24)); assert.equal(cleanTag('Mom-in-law'), 'mom-in-law');
+  assert.deepEqual(customTags('["Sleep","Dog Walks","dog walks","<x>"]'), ['dog walks']); // built-in ones are not the owner's
+  assert.deepEqual(customTags('not json'), []); assert.deepEqual(customTags(undefined), []);
   const ms = [mood(1, '2026-10-20', 2, { tags: ['sleep'] }), mood(2, '2026-10-21', 2, { tags: ['sleep', 'work'] }), mood(3, '2026-10-22', 5), mood(4, '2026-10-23', 5)];
   assert.deepEqual(tagInsights(ms), [{ tag: 'sleep', n: 2, avg: 2, diff: -1.5 }, { tag: 'work', n: 1, avg: 2, diff: -1.5 }]);
   assert.deepEqual(tagInsights([]), []);
@@ -259,12 +263,39 @@ test('restore: a backup is checked row by row, bad rows are counted and dropped'
   assert.deepEqual([b.notes.length, b.sessions.length, b.items.length, b.moods.length, b.versions.length], [1, 1, 1, 1, 1]);
   assert.equal(b.bad, 9);
   assert.deepEqual(b.settings, { therapist: 'TEST Dr', repeat_every: '7' });
-  assert.deepEqual(b.moods[0].tags, ['sleep']);
+  assert.deepEqual(b.moods[0].tags, ['bogus', 'sleep']); // any tag of the right shape is kept
   assert.equal(b.notes[0].starred, 1);
   assert.equal(b.items[0].private, 0);
 });
 
-import { sessionReminder, backupName, isBackupName, dowOf } from '../src/logic.js';
+import { sessionReminder, backupName, isBackupName, dowOf, cleanTag, customTags, topicText, journalText, validMonth } from '../src/logic.js';
+test('restore keeps a passage, tags of your own and the AI mark, and never the AI switches', () => {
+  const b = cleanBackup({ app: 'Notes', settings: { tags: '["dog walks","sleep"]', ai_connect: '1', ai_write: '1', ai_scope: 'all' },
+    notes: [{ id: 1, text: 'TEST a long entry', starred: 1, created_at: 1, updated_at: 1, passage: 'long', ai: 1, tags: ['dog walks'] }, { id: 2, text: 'TEST b', created_at: 1, updated_at: 1, passage: 'x'.repeat(2001) }],
+    sessions: [{ id: 3, date: '2026-10-20', created_at: 1, updated_at: 1, ai: 1 }] });
+  assert.deepEqual([b.notes.length, b.bad], [1, 1]);
+  assert.deepEqual([b.notes[0].passage, b.notes[0].ai, b.notes[0].tags, b.sessions[0].ai], ['long', 1, ['dog walks'], 1]);
+  assert.deepEqual(b.settings, { tags: '["dog walks"]' });
+});
+
+test('a passage is what a flagged entry brings to the session; the prompt and prep sheet use it', () => {
+  const n = { id: 1, text: 'TEST long entry. The part about Mom matters. More.', passage: 'The part about Mom matters.', starred: 1, private: 0, covered_at: null, covered_session_id: 7, created_at: at('2026-10-21'), updated_at: 1 };
+  assert.equal(topicText(n), 'The part about Mom matters.'); assert.equal(topicText({ text: 'TEST whole', passage: null }), 'TEST whole');
+  assert.deepEqual(prepSheet([n], [], [], '2026-10-25').starred.map((x) => x.text), ['The part about Mom matters.']);
+  const sent = JSON.stringify(buildSummaryPrompt({ session: ses(7, '2026-10-20'), notes: [n] }).messages);
+  assert.ok(sent.includes('The part about Mom matters.') && !sent.includes('TEST long entry'));
+});
+
+test('a month as text: days in order, time, mood and tags; other months left out', () => {
+  const notes = [note(2, '2026-10-21', { text: 'TEST second', mood: 2, tags: ['work'], private: 1 }), note(1, '2026-10-03', { text: 'TEST first\nline two' }), note(3, '2026-11-01', { text: 'TEST november' })];
+  const t = journalText(notes, '2026-10');
+  assert.ok(t.startsWith('# Journal: October 2026\n'));
+  assert.ok(t.indexOf('## Saturday, October 3, 2026') < t.indexOf('TEST first\nline two') && t.indexOf('TEST first') < t.indexOf('## Wednesday, October 21, 2026'));
+  assert.ok(t.includes('*12:00 PM · mood 2 of 5 (Low) · work · private*') && !t.includes('november'));
+  assert.ok(journalText([], '2026-10').includes('Nothing written this month.'));
+  assert.ok(validMonth('2026-02') && !validMonth('2026-13') && !validMonth('2026-2') && !validMonth(null) && !validMonth('1999-12'));
+});
+
 test('reminder the evening before a session: says there is one and how much is waiting, never what was written', () => {
   const notes = [
     { id: 1, text: 'SECRET topic about work', starred: 1, private: 0, covered_at: null, created_at: 1 },

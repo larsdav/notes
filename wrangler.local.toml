@@ -23,13 +23,13 @@ database_id = "f6bf672f-476d-4bd6-a944-cefe3e509743"
 
 # Sign-in is Cloudflare Access (Zero Trust app "Notes"). Not secrets. scripts/mk-deploy.mjs deploys these; for local dev,
 # `node scripts/mk-deploy.mjs devvars` writes .dev.vars with test values, which override them locally.
-# Weekly copy of everything (the same file as "Download my data"), Sundays, the newest 12 kept. Private bucket:
+# Daily copy of everything (the same file as "Download my data"), the newest 30 kept. Private bucket:
 # files are only reachable through the app, behind Access.
 [[r2_buckets]]
 binding = "BACKUPS"
 bucket_name = "weekly-notes-backups"
 
-# Once a day at 00:00 UTC (6 pm Central in winter, 7 pm in summer): the Sunday backup, and the reminder the evening
+# Once a day at 00:00 UTC (6 pm Central in winter, 7 pm in summer): the daily backup, emptying Recently deleted, and the reminder the evening
 # before a session.
 [triggers]
 crons = ["0 0 * * *"]
