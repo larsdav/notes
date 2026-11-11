@@ -43,9 +43,19 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL) 
 -- AI drafts per Chicago day (cap 20) and the neurons they reported.
 CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, drafts INTEGER NOT NULL DEFAULT 0, neurons REAL NOT NULL DEFAULT 0) WITHOUT ROWID;
 
--- Optional mood (1-5) and tags on a journal entry. The Worker also creates these two itself if they are missing.
+-- Optional mood (1-5) and tags on a journal entry. The Worker also creates these and the four tables after them itself
+-- if they are missing.
 CREATE TABLE IF NOT EXISTS entry_mood (note_id INTEGER PRIMARY KEY, score INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS entry_tags (note_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag)) WITHOUT ROWID;
+
+-- The passage picked out of an entry to bring to a session (optional; the entry is then starred).
+CREATE TABLE IF NOT EXISTS entry_passage (note_id INTEGER PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID;
+-- What a connected AI may read when the setting is "only what I mark": kind 'note' (an entry) or 'session'.
+CREATE TABLE IF NOT EXISTS ai_shared (kind TEXT NOT NULL, ref_id INTEGER NOT NULL, PRIMARY KEY (kind, ref_id)) WITHOUT ROWID;
+-- Recently deleted entries (kind 'note'): the whole entry as JSON, kept 30 days, then removed by the daily job.
+CREATE TABLE IF NOT EXISTS trash (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, data TEXT NOT NULL, deleted_at INTEGER NOT NULL);
+-- Which AI connection tool ran and when (the last 200). Never what was asked or answered.
+CREATE TABLE IF NOT EXISTS ai_log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL);
 
 -- Mood check-ins (1-5). The app no longer adds daily ones (mood is part of an entry now); the old ones stay and show
 -- in the journal on their day. Daily ones have no session; before/after ones attach to a session (one per phase).
@@ -63,7 +73,7 @@ CREATE TABLE IF NOT EXISTS mood_checkins (
 CREATE INDEX IF NOT EXISTS idx_mood_day ON mood_checkins(day);
 CREATE INDEX IF NOT EXISTS idx_mood_session ON mood_checkins(session_id);
 
--- Tags on mood check-ins (the fixed list is MOOD_TAGS in src/logic.js). Never part of the summary draft.
+-- Tags on mood check-ins (any tag of the right shape; cleanTag in src/logic.js). Never part of the summary draft.
 CREATE TABLE IF NOT EXISTS mood_tags (mood_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (mood_id, tag)) WITHOUT ROWID;
 
 -- Earlier versions of a session's summary (the last 10 per session), kept when a draft or restore replaces it.
@@ -76,5 +86,5 @@ CREATE TABLE IF NOT EXISTS summary_versions (
 );
 CREATE INDEX IF NOT EXISTS idx_versions_session ON summary_versions(session_id);
 
--- Sign-in is Cloudflare Access, so the app keeps no sign-in tables. A database from before the switch may still have
--- auth_sessions, login_attempts, passkeys and webauthn_challenges; nothing uses them, and they can be dropped (README).
+-- Sign-in is Cloudflare Access, so the app keeps no sign-in tables. (The four from before the switch, auth_sessions,
+-- login_attempts, passkeys and webauthn_challenges, were dropped from the live database on 2026-11-10.)

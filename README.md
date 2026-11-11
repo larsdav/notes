@@ -17,8 +17,8 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   20,000 characters each.
   - Under the box: **★ Bring to session** and **Keep private**.
   - **Mood, tags and date** is folded away and all optional: a mood from 1 (rough) to 5 (great), tags (sleep, work,
-    family, relationship, health, money, friends, exercise), and a date other than today for writing about an earlier
-    day (never a future one).
+    family, relationship, health, money, friends, exercise, plus your own from Settings), and a date other than today
+    for writing about an earlier day (never a future one).
   - Below: one quiet line about the next session (date, topics flagged, homework open; it says **Get ready** when the
     session is today or tomorrow and you haven't logged your mood going in), **Earlier today**, and **On this day**
     (what you wrote a month ago, six months ago and in earlier years).
@@ -27,6 +27,12 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   between months; tapping a day shows just that day, with **Write for this day** to add a back-dated entry. Each entry
   shows its time, mood and tags, and has **☆ Session** (bring to session), **Private**, **Edit** (text, mood, tags and
   date, autosaved) and **Delete**. Check-ins made before mood became part of an entry stay, and show on their day.
+  - **A passage for the session:** select part of an entry, then tap **☆ Session**: only that passage is flagged. It
+    is underlined in the entry, and it is what the topic lists, the prep sheet and the summary draft use.
+  - **Read or export** lays the month out for reading, with **Print or save as PDF** and **Download as text**
+    (Markdown, private entries included: it is your own copy).
+  - The app is sent the last two months of entries (plus anything flagged for a session). An older month is fetched
+    when you open it; the calendar dots are there for every month from the start.
 - **Sessions:** topics to bring (the entries you flagged), open homework, the prep sheet, and the sessions themselves,
   one per date. Each session has:
   - **Before the session:** mood going in (1 to 5) and guided questions ("What's weighing on me this week?",
@@ -46,10 +52,14 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   (counted once per entry, common words left out); and mood only where you logged it: mood over time (30 days, 90
   days or all), mood by tag (compared with your usual once a tag has 3), and mood before vs after each session.
 - **Search** (magnifier in the header): finds entries, "what we discussed", summaries, takeaways, homework and old
-  check-in notes. Every word must match. It searches what the app has already loaded, so nothing new is sent.
+  check-in notes. Every word must match. Entries of any age are searched on your own server (the words go there in the
+  body of a request, never in a URL, and nowhere else); the rest is searched in what the app has loaded.
   Tapping a result opens its session, or the journal on that entry's day.
 - **Undo:** deleting an entry, takeaway, homework or check-in shows **Undo** for 6 seconds instead of an "are you
   sure?" box. Signing out or leaving the app sends the delete right away.
+- **Recently deleted** (Settings): a deleted entry is kept for 30 days with everything about it (mood, tags, passage,
+  flags), and **Put back** returns it. After 30 days the daily job removes it for good; you can also delete one, or
+  all, for good yourself. A draft the writing box throws away doesn't go there.
 - **Signed out mid-typing:** if the Access sign-in runs out while you type, the text stays in memory (never on the
   device). **Sign in** opens the Access sign-in in a new tab; when you come back, the text is saved, on the same screen.
 - **Prep sheet:** the entries flagged for the session, open homework, and your mood since the last session (average,
@@ -67,8 +77,15 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
     counting from the latest session's date. Deleting an added session skips that week; it isn't added back.
   - **Sign-in:** shows the email you're signed in with, and **Sign out** (ends the Access sign-in in this browser)
   - light/dark/auto theme
-  - **AI connection** (only shown once it is set up, see below): one switch, off by default, that lets an AI
-    assistant you have connected read your non-private entries and add one
+  - **Tags:** add and remove tags of your own (a person, a place, a project). Removing one from the list doesn't
+    take it off entries that have it.
+  - **This device:** "Keep what I'm writing on this device until it is saved", off unless you turn it on, per phone or
+    computer. Without it nothing you write is stored on the device. With it, the entry in the writing box is also kept
+    in the browser's storage, so it survives the app closing or the connection dropping, and is put back and saved
+    the next time you open the app; it is removed once the entry is saved or you sign out.
+  - **AI connection** (see below): everything off by default. One switch lets a connected assistant read, another
+    lets it add entries, a choice sets how much it reads ("Only what I mark" or "Everything not private"), and
+    **What it did** lists its recent actions
   - **Download my data** (JSON, including each entry's mood and tags, old check-ins and summary versions) and **Restore from a backup**.
     Restore only adds rows that are missing (same ids); it never changes or removes anything, and rows that don't
     pass the same checks as the app are skipped and counted.
@@ -77,10 +94,10 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 
 - One Cloudflare Worker (`src/worker.js`) serves the static files from `public/`. `scripts/build.mjs` inlines
   them into the bundle, and esbuild produces `dist/worker.js`. The Worker also serves the JSON API.
-- D1 database `weekly-notes` (`schema.sql`): notes (the journal entries), entry_mood, entry_tags, therapy_sessions,
-  items, mood_checkins, mood_tags, summary_versions, settings, ai_usage. An entry's day is the Chicago day of its
-  `created_at`; a back-dated entry gets a `created_at` on that day. The Worker creates `entry_mood` and `entry_tags`
-  itself if they are missing, so this change needs no schema step before a deploy.
+- D1 database `weekly-notes` (`schema.sql`): notes (the journal entries), entry_mood, entry_tags, entry_passage,
+  ai_shared, trash, ai_log, therapy_sessions, items, mood_checkins, mood_tags, summary_versions, settings, ai_usage. An entry's day is the Chicago day of its
+  `created_at`; a back-dated entry gets a `created_at` on that day. The Worker creates the six entry and AI tables
+  (`entry_*`, `ai_shared`, `trash`, `ai_log`) itself if they are missing, so they need no schema step before a deploy.
 - Workers AI binding `AI`, model `@cf/openai/gpt-oss-120b`. A draft costs about 20 to 28 neurons; the free
   allowance is 10,000 per day, which resets at midnight UTC (7 PM Central in summer, 6 PM in winter). The app allows 20 drafts per day.
 - Pure logic lives in `src/logic.js`: session topics, back-dating (`atDay`), `onThisDay`, the prep sheet, the AI prompt
@@ -116,7 +133,10 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 - **AI privacy:** private notes and items, private "what we discussed" text and anything unchecked are removed
   on the server before the prompt is built. The prompt tells the model to use only facts from the notes, never
   diagnose, and only ask for support if the notes do. Mood check-ins are never part of the prompt.
-- **AI connection:** separate sign-in audience, off by default, private items removed, add-only. See "AI connection (MCP)".
+- **AI connection:** separate sign-in audience, off by default, reads only what is marked unless you widen it, private
+  items always removed, adding is its own switch, add-only, every call logged by name. See "AI connection (MCP)".
+- **On the device:** nothing you write, unless you turn on "Keep what I'm writing on this device" (Settings), which
+  keeps the one unsaved entry in that browser until it is saved.
 
 ## AI connection (MCP)
 
@@ -129,20 +149,27 @@ stateless (one JSON answer per POST, no sessions or streams).
 | Tool | What it gives |
 | --- | --- |
 | `get_overview` | the five latest entries, next and last session, entries flagged for the session, open homework, recent mood, frequent words |
-| `list_entries` | journal entries in full, newest first, with mood and tags; optional `from` / `to` days, `tag`, `limit` |
+| `list_entries` | journal entries in full, newest first, with mood, tags and any passage picked for the session; optional `from` / `to` days, `tag`, `limit` |
 | `search` | word search across entries, sessions, summaries, takeaways, homework and old check-in notes |
 | `list_sessions` | sessions in full: discussed, takeaways, homework, summary, mood before and after, entries covered |
 | `get_mood` | every mood logged (on entries and old check-ins) with tags, average per day and per tag |
-| `add_entry` | saves a new, non-private entry (optionally with a mood, or flagged for the next session) |
+| `add_entry` | saves a new, non-private entry (optionally with a mood, or flagged for the next session); only if adding is allowed |
 
 **What the AI can and can't do**
 
 - It never gets anything marked **Keep private**: private entries (and their mood and tags), takeaways, homework and
   check-ins, and "what we discussed" text that is kept private. They are removed in one place (`aiVisible`) before any tool runs. It never gets
   the therapist's name either.
-- It can add an entry. It cannot edit, flag, check off or delete anything, and it has no access to settings, backups or export.
-- **It is off until you turn it on:** Settings → AI connection. While that switch is off every tool answers
-  "turned off" and reads nothing. A backup can't turn it on.
+- **It reads only what you mark, unless you say otherwise.** With "Only what I mark" (the default) it gets the entries
+  you tapped **AI** on and the sessions you ticked, and nothing else: an unmarked session is absent with its
+  takeaways, homework and moods, and old check-ins are absent. "Everything not private" opens all of it except what
+  is private. An entry the assistant added itself is marked, so it can read it back.
+- **Reading and adding are separate switches**, both off until you turn them on (Settings → AI connection). While
+  reading is off every tool answers "turned off" and reads nothing; while adding is off `add_entry` is refused. It can
+  never edit, flag, check off or delete anything, and it has no access to settings, backups, Recently deleted or export.
+- **What it did** (Settings) lists its last 30 tool calls: which tool, when, and whether it was refused. Never what it
+  asked or what it read. The last 200 are kept.
+- A backup can't turn any of this on or widen it.
 - What it reads goes to the assistant's company (Anthropic for Claude), under their terms, not Cloudflare's.
 
 **Sign-in.** `/mcp` has its own Cloudflare Access application with its own audience (`ACCESS_MCP_AUD`). Access does the
@@ -166,15 +193,15 @@ web page can't use your sign-in. Without `ACCESS_MCP_AUD`, `/mcp` answers 404.
 
 1. In Claude: Customize → Connectors → Add custom connector, URL `https://weekly-notes.therealdavidlarsen.workers.dev/mcp`.
    Connect, and sign in with the emailed code.
-2. In Notes: Settings → AI connection → turn it on.
+2. In Notes: Settings → AI connection → turn it on, then tap **AI** on the entries (and tick the sessions) it may read.
 
 To cut it off: turn the switch off (instant), disconnect the connector in Claude, or revoke the application's tokens
 in Zero Trust.
 
 ## Automatic backup and the session reminder
 
-- **Weekly backup:** every Sunday the daily job writes the same file as *Download my data* to the private R2 bucket
-  `weekly-notes-backups` as `notes-backup-YYYY-MM-DD.json` and keeps the newest 12. Settings → Backup → *Saved copies*
+- **Daily backup:** every evening the daily job writes the same file as *Download my data* to the private R2 bucket
+  `weekly-notes-backups` as `notes-backup-YYYY-MM-DD.json` and keeps the newest 30. Settings → Backup → *Saved copies*
   lists them with a download each, and *Save a copy now*. The files are only reachable through the app, behind Access.
   To bring one back, download it and use *Restore from a backup* (it only adds what's missing).
 - **Session reminder:** the evening before a session (the daily job runs at 00:00 UTC: 6 pm Central in winter, 7 pm in
@@ -193,6 +220,7 @@ npx wrangler dev --config wrangler.local.toml --port 8787   # local (no AI local
 BASE=http://localhost:8787 node test/api.mjs main
 BASE=http://localhost:8787 node test/api.mjs features   # local only
 BASE=http://localhost:8787 node test/api.mjs mcp        # local only: the AI connection
+BASE=http://localhost:8787 node test/api.mjs journal    # local only: recently deleted, passages, tags, months, search, export
 BASE=http://localhost:8787 SHOTS=/tmp/shots CHROME=/path/to/chrome node test/ui.mjs
 ```
 

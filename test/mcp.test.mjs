@@ -29,7 +29,7 @@ const data = () => ({
   ],
   settings: { therapist: 'TEST Dr Secretname', ai_connect: '1' },
 });
-const ctxOf = (o = {}) => { const added = []; return { added, now: () => at(TODAY), load: async () => data(), enabled: async () => true, addEntry: async (text, starred, mood) => { added.push({ text, starred, mood }); return { id: 99, created_at: at(TODAY) }; }, ...o }; };
+const ctxOf = (o = {}) => { const added = [], logged = []; return { added, now: () => at(TODAY), load: async () => data(), logged, settings: async () => ({ read: true, write: true, scope: 'all' }), log: async (tool, ok) => { logged.push([tool, ok]); }, addEntry: async (text, starred, mood) => { added.push({ text, starred, mood }); return { id: 99, created_at: at(TODAY) }; }, ...o }; };
 const call = async (name, args, ctx = ctxOf()) => (await handleRpc({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, ctx));
 const callOk = async (name, args, ctx) => { const r = await call(name, args, ctx); assert.equal(r.result.isError, false, r.result.content[0].text); return JSON.parse(r.result.content[0].text); };
 
@@ -38,7 +38,7 @@ test('nothing private reaches any tool, nor the therapist name', async () => {
     const r = await call(name, args);
     assert.ok(!/SECRET|Secretname/i.test(JSON.stringify(r)), name + ' leaked private text');
   }
-  const v = aiVisible(data());
+  const v = aiVisible(data(), 'all');
   assert.deepEqual(v.notes.map((n) => n.id), [1, 3]);
   assert.equal(v.sessions.find((s) => s.id === 11).discussed, '');
   assert.deepEqual(v.items.map((i) => i.id), [20, 21]);
@@ -46,7 +46,7 @@ test('nothing private reaches any tool, nor the therapist name', async () => {
 });
 
 test('list_entries: newest first, range, tag, limit', () => {
-  const v = aiVisible(data());
+  const v = aiVisible(data(), 'all');
   assert.deepEqual(listEntries(v).entries.map((n) => n.id), [1, 3]);
   assert.deepEqual(listEntries(v).entries[0], { id: 1, written: '2026-10-21T12:00', text: 'TEST open note about sleep', mood: 4, tags: ['sleep'], bring_to_session: true, covered_in_session: false });
   assert.deepEqual(listEntries(v).entries[1], { id: 3, written: '2026-10-15T12:00', text: 'TEST covered note' });
@@ -58,7 +58,7 @@ test('list_entries: newest first, range, tag, limit', () => {
 });
 
 test('sessions, mood, search, overview', () => {
-  const d = data(), v = aiVisible(d);
+  const d = data(), v = aiVisible(d, 'all');
   const s = listSessions(v).sessions;
   assert.deepEqual(s.map((x) => x.id), [12, 10, 11]);
   assert.deepEqual(s[1], { id: 10, date: '2026-10-20', discussed: 'TEST talked about work', takeaways: ['TEST takeaway'], homework: [{ text: 'TEST homework walk', done: false }], summary: 'TEST summary', mood_before: 3, mood_after: 4, topics_covered: ['TEST covered note'] });
@@ -67,10 +67,10 @@ test('sessions, mood, search, overview', () => {
   assert.deepEqual(search(v, 'sleep note').results.map((r) => [r.type, r.id]), [['entry', 1]]); // every word must match
   assert.deepEqual(search(v, 'HOMEWORK').results.map((r) => r.type), ['homework']);
   assert.equal(search(v, '   ').results.length, 0);
-  const long = aiVisible({ ...d, notes: [{ ...d.notes[0], text: 'x'.repeat(2000) + ' needle ' + 'y'.repeat(2000) }] });
+  const long = aiVisible({ ...d, notes: [{ ...d.notes[0], text: 'x'.repeat(2000) + ' needle ' + 'y'.repeat(2000) }] }, 'all');
   const sn = search(long, 'needle').results[0].text;
   assert.ok(sn.length < 700 && sn.includes('needle') && sn.startsWith('…') && sn.endsWith('…'));
-  const o = overview(d, TODAY);
+  const o = overview(v, TODAY);
   assert.deepEqual(o.next_session, { id: 12, date: '2026-10-27' });
   assert.deepEqual(o.bring_to_session.map((n) => n.id), [1]);
   assert.deepEqual(o.open_homework, [{ text: 'TEST homework walk', from_session: '2026-10-20' }]);
@@ -86,17 +86,45 @@ test('add_entry saves trimmed text, never private; bad input is a tool error', a
   assert.equal(r.saved, true); assert.equal(r.id, 99);
   for (const bad of [{}, { text: '   ' }, { text: 5 }, { text: 'x'.repeat(20001) }, { text: 'TEST', mood: 6 }, { text: 'TEST', mood: 'good' }]) assert.equal((await call('add_entry', bad, ctx)).result.isError, true);
   assert.equal(ctx.added.length, 2);
-  for (const [name, args] of [['list_entries', { from: '2026-02-30' }], ['list_entries', { from: '2026-10-02', to: '2026-10-01' }], ['list_entries', { limit: 0 }], ['list_entries', { tag: 'nope' }], ['search', {}]]) assert.equal((await call(name, args)).result.isError, true, name);
+  for (const [name, args] of [['list_entries', { from: '2026-02-30' }], ['list_entries', { from: '2026-10-02', to: '2026-10-01' }], ['list_entries', { limit: 0 }], ['list_entries', { tag: '<b>' }], ['search', {}]]) assert.equal((await call(name, args)).result.isError, true, name);
 });
 
-test('the owner\'s switch: off means no tool reads or writes', async () => {
+test('the owner\'s switches: off means no tool reads or writes; adding needs its own switch; every call is logged by name', async () => {
   let loaded = 0;
-  const ctx = ctxOf({ enabled: async () => false, load: async () => { loaded++; return data(); } });
+  const off = ctxOf({ settings: async () => ({ read: false, write: false, scope: 'all' }), load: async () => { loaded++; return data(); } });
   for (const t of TOOLS) {
-    const r = await call(t.name, { text: 'TEST', query: 'test' }, ctx);
+    const r = await call(t.name, { text: 'TEST', query: 'test' }, off);
     assert.equal(r.result.isError, true); assert.match(r.result.content[0].text, /turned off/);
   }
-  assert.equal(loaded, 0); assert.equal(ctx.added.length, 0);
+  assert.equal(loaded, 0); assert.equal(off.added.length, 0);
+  assert.deepEqual(off.logged, TOOLS.map((t) => [t.name, false]));
+  const readOnly = ctxOf({ settings: async () => ({ read: true, write: false, scope: 'all' }) });
+  const w = await call('add_entry', { text: 'TEST must not be saved' }, readOnly);
+  assert.equal(w.result.isError, true); assert.match(w.result.content[0].text, /Adding entries is turned off/); assert.equal(readOnly.added.length, 0);
+  await callOk('list_entries', {}, readOnly); await call('list_entries', { limit: 0 }, readOnly);
+  assert.deepEqual(readOnly.logged, [['add_entry', false], ['list_entries', true], ['list_entries', false]]);
+  assert.ok(!JSON.stringify(readOnly.logged).includes('TEST'), 'the log holds tool names only');
+});
+
+test('"only what I mark": unmarked entries and sessions, and loose check-ins, are not there at all', async () => {
+  const d = data();
+  d.notes[2].ai = 1;        // the covered note (3) is marked; note 1 is not; note 2 is private
+  d.notes[1].ai = 1;        // marking a private entry changes nothing
+  d.sessions[0].ai = 1;     // session 10 is marked; 11 and 12 are not
+  const v = aiVisible(d, 'marked');
+  assert.deepEqual(v.notes.map((n) => n.id), [3]);
+  assert.deepEqual(v.sessions.map((s) => s.id), [10]);
+  assert.deepEqual(v.items.map((i) => i.id), [20, 21]);
+  assert.deepEqual(v.moods.map((m) => m.id), [32, 33]); // the session's before/after only; check-in 30 and note 1's mood are out
+  assert.deepEqual(aiVisible(d).notes.map((n) => n.id), [3], 'marked is the default');
+  const none = aiVisible(data(), 'marked');
+  assert.deepEqual([none.notes.length, none.sessions.length, none.items.length, none.moods.length], [0, 0, 0, 0]);
+  const ctx = ctxOf({ settings: async () => ({ read: true, write: true, scope: 'marked' }), load: async () => d });
+  for (const [name, args] of [['get_overview', {}], ['list_entries', {}], ['search', { query: 'test' }], ['list_sessions', {}], ['get_mood', {}]]) {
+    const text = JSON.stringify(await call(name, args, ctx));
+    assert.ok(!/open note about sleep|SECRET|tired|Secretname/.test(text), name + ' showed something unmarked');
+  }
+  assert.deepEqual((await callOk('list_entries', {}, ctx)).entries.map((n) => n.id), [3]);
 });
 
 test('JSON-RPC: initialize, list, ping, notifications, errors', async () => {

@@ -1,6 +1,6 @@
 // Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user, signed in through Cloudflare Access.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, LIM, dayOf, validDay, atDay, lastHeld, moodPoints, onThisDay, isScore, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, dowOf, sessionReminder } from './logic.js';
+import { TZ, LIM, dayOf, validDay, atDay, lastHeld, moodPoints, onThisDay, isScore, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, cleanTag, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, sessionReminder, addDays, customTags, CUSTOM_TAGS_MAX, MOOD_TAGS, TRASH_DAYS, validMonth, journalText } from './logic.js';
 import { teamIssuer, listOf, keyStore, verifyAccess } from './access.js';
 import { mcpFetch } from './mcp.js';
 
@@ -104,10 +104,36 @@ let schemaReady = null;
 const ensureSchema = (env) => (schemaReady ||= env.DB.batch([
   env.DB.prepare('CREATE TABLE IF NOT EXISTS entry_mood (note_id INTEGER PRIMARY KEY, score INTEGER NOT NULL) WITHOUT ROWID'),
   env.DB.prepare('CREATE TABLE IF NOT EXISTS entry_tags (note_id INTEGER NOT NULL, tag TEXT NOT NULL, PRIMARY KEY (note_id, tag)) WITHOUT ROWID'),
+  env.DB.prepare('CREATE TABLE IF NOT EXISTS entry_passage (note_id INTEGER PRIMARY KEY, text TEXT NOT NULL) WITHOUT ROWID'),
+  env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_shared (kind TEXT NOT NULL, ref_id INTEGER NOT NULL, PRIMARY KEY (kind, ref_id)) WITHOUT ROWID'),
+  env.DB.prepare('CREATE TABLE IF NOT EXISTS trash (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, ref_id INTEGER NOT NULL, data TEXT NOT NULL, deleted_at INTEGER NOT NULL)'),
+  env.DB.prepare('CREATE TABLE IF NOT EXISTS ai_log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, tool TEXT NOT NULL, ok INTEGER NOT NULL)'),
 ]).catch((err) => { schemaReady = null; throw err; }));
 // An entry's optional mood and tags: the statements that set them (null / [] clears).
 const entryMood = (env, id, mood) => (mood == null ? env.DB.prepare('DELETE FROM entry_mood WHERE note_id = ?').bind(id) : env.DB.prepare('INSERT INTO entry_mood (note_id, score) VALUES (?, ?) ON CONFLICT(note_id) DO UPDATE SET score = excluded.score').bind(id, mood));
 const entryTags = (env, id, tags) => [env.DB.prepare('DELETE FROM entry_tags WHERE note_id = ?').bind(id), ...tags.map((t) => env.DB.prepare('INSERT INTO entry_tags (note_id, tag) VALUES (?, ?)').bind(id, t))];
+// The passage picked out of an entry for a session (null / '' clears), and whether a connected AI may read a thing.
+const entryPassage = (env, id, text) => (text ? env.DB.prepare('INSERT INTO entry_passage (note_id, text) VALUES (?, ?) ON CONFLICT(note_id) DO UPDATE SET text = excluded.text').bind(id, text) : env.DB.prepare('DELETE FROM entry_passage WHERE note_id = ?').bind(id));
+const aiShare = (env, kind, id, on) => (on ? env.DB.prepare('INSERT OR IGNORE INTO ai_shared (kind, ref_id) VALUES (?, ?)').bind(kind, id) : env.DB.prepare('DELETE FROM ai_shared WHERE kind = ? AND ref_id = ?').bind(kind, id));
+const NOTE_COLS = 'id, text, starred, private, covered_at, covered_session_id, created_at, updated_at';
+/** Entry rows with their mood, tags, passage and AI flag added (for the reads that don't go through loadAll). */
+async function decorate(env, rows) {
+  if (!rows.length) return [];
+  await ensureSchema(env);
+  const [em, et, ep, sh] = await env.DB.batch([
+    env.DB.prepare('SELECT note_id, score FROM entry_mood'), env.DB.prepare('SELECT note_id, tag FROM entry_tags'),
+    env.DB.prepare('SELECT note_id, text FROM entry_passage'), env.DB.prepare("SELECT ref_id FROM ai_shared WHERE kind = 'note'"),
+  ]);
+  const mood = new Map(em.results.map((r) => [r.note_id, r.score])), pas = new Map(ep.results.map((r) => [r.note_id, r.text])), ai = new Set(sh.results.map((r) => r.ref_id)), tags = new Map();
+  for (const t of et.results) tags.set(t.note_id, [...(tags.get(t.note_id) || []), t.tag]);
+  return rows.map((x) => ({ ...x, mood: mood.get(x.id) ?? null, tags: cleanTags(tags.get(x.id) || []), passage: pas.get(x.id) || null, ai: ai.has(x.id) ? 1 : 0 }));
+}
+/** Every entry of one Chicago month ('YYYY-MM'), oldest first. Reads a day either side in UTC, then keeps the month's own days. */
+async function monthNotes(env, month) {
+  const y = +month.slice(0, 4), mo = +month.slice(5, 7);
+  const r = await env.DB.prepare(`SELECT ${NOTE_COLS} FROM notes WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id`).bind(Date.UTC(y, mo - 1, 1) - 864e5, Date.UTC(y, mo, 1) + 2 * 864e5).all();
+  return decorate(env, r.results.filter((n) => dayOf(n.created_at).startsWith(month)));
+}
 /** mood from a request body: undefined when absent, null to clear, 1-5, or NaN when it isn't one of those. */
 const moodOf = (body) => (!has(body, 'mood') ? undefined : body.mood == null ? null : isScore(body.mood) ? body.mood : NaN);
 
@@ -115,7 +141,7 @@ const moodOf = (body) => (!has(body, 'mood') ? undefined : body.mood == null ? n
 async function loadAll(env, all = false) {
   const lim = (n) => (all ? '' : ` LIMIT ${n}`);
   await ensureSchema(env);
-  const [n, s, i, st, mo, tg, em, et] = await env.DB.batch([
+  const [n, s, i, st, mo, tg, em, et, ep, sh] = await env.DB.batch([
     env.DB.prepare('SELECT id, text, starred, private, covered_at, covered_session_id, created_at, updated_at FROM notes ORDER BY created_at DESC' + lim(2000)),
     env.DB.prepare('SELECT id, date, discussed, discussed_private, summary, summary_tone, summary_at, created_at, updated_at FROM therapy_sessions ORDER BY date DESC, id DESC' + lim(500)),
     env.DB.prepare('SELECT * FROM (SELECT id, session_id, kind, text, private, done, done_at, created_at FROM items ORDER BY id DESC' + lim(5000) + ') ORDER BY id'),
@@ -124,14 +150,18 @@ async function loadAll(env, all = false) {
     env.DB.prepare('SELECT mood_id, tag FROM mood_tags'),
     env.DB.prepare('SELECT note_id, score FROM entry_mood'),
     env.DB.prepare('SELECT note_id, tag FROM entry_tags'),
+    env.DB.prepare('SELECT note_id, text FROM entry_passage'),
+    env.DB.prepare('SELECT kind, ref_id FROM ai_shared'),
   ]);
   const tags = new Map();
   for (const t of tg.results) tags.set(t.mood_id, [...(tags.get(t.mood_id) || []), t.tag]);
   const moods = mo.results.map((m) => ({ ...m, tags: cleanTags(tags.get(m.id) || []) }));
   const eMood = new Map(em.results.map((r) => [r.note_id, r.score])), eTags = new Map();
   for (const t of et.results) eTags.set(t.note_id, [...(eTags.get(t.note_id) || []), t.tag]);
-  const notes = n.results.map((x) => ({ ...x, mood: eMood.get(x.id) ?? null, tags: cleanTags(eTags.get(x.id) || []) }));
-  return { notes, sessions: s.results, items: i.results, moods, settings: Object.fromEntries(st.results.map((r) => [r.key, r.value])) };
+  const pas = new Map(ep.results.map((r) => [r.note_id, r.text])), shared = new Set(sh.results.map((r) => r.kind + ':' + r.ref_id));
+  const notes = n.results.map((x) => ({ ...x, mood: eMood.get(x.id) ?? null, tags: cleanTags(eTags.get(x.id) || []), passage: pas.get(x.id) || null, ai: shared.has('note:' + x.id) ? 1 : 0 }));
+  const sessions = s.results.map((x) => ({ ...x, ai: shared.has('session:' + x.id) ? 1 : 0 }));
+  return { notes, sessions, items: i.results, moods, settings: Object.fromEntries(st.results.map((r) => [r.key, r.value])) };
 }
 // A repeating schedule adds the next session once there is no upcoming one. `repeat_made` remembers the date it last
 // added, so deleting that session (to skip a week) doesn't bring it straight back.
@@ -147,35 +177,63 @@ async function addRepeatSession(env, d, today) {
   ]);
   return true;
 }
-// The AI connection (/mcp) exists only once its Access application's AUD tag is set, and answers only while the
-// owner's switch in Settings is on (off by default).
+// The AI connection (/mcp) exists only once its Access application's AUD tag is set. What it may do is the owner's
+// choice in Settings, all off by default: read at all (ai_connect), add entries (ai_write), and how much it reads
+// (ai_scope: 'marked' = only entries and sessions marked for it, 'all' = everything not private).
 const mcpOn = (env) => !!String(env.ACCESS_MCP_AUD || '').trim();
+const AI_SCOPES = ['marked', 'all'];
+const aiScope = (settings) => (settings.ai_scope === 'all' ? 'all' : 'marked');
+const AI_LOG_KEPT = 200;
 const mcpCtx = (env) => ({
   now: () => Date.now(),
   load: () => loadAll(env),
-  enabled: async () => { const r = await env.DB.prepare("SELECT value FROM settings WHERE key = 'ai_connect'").first(); return !!r && r.value === '1'; },
+  settings: async () => {
+    const r = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN ('ai_connect', 'ai_write', 'ai_scope')").all();
+    const st = Object.fromEntries(r.results.map((x) => [x.key, x.value]));
+    return { read: st.ai_connect === '1', write: st.ai_connect === '1' && st.ai_write === '1', scope: aiScope(st) };
+  },
+  // which tool ran and when, never what was asked or answered
+  log: async (tool, ok) => {
+    await ensureSchema(env);
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO ai_log (at, tool, ok) VALUES (?, ?, ?)').bind(Date.now(), String(tool).slice(0, 40), bit(ok)),
+      env.DB.prepare('DELETE FROM ai_log WHERE id NOT IN (SELECT id FROM ai_log ORDER BY id DESC LIMIT ?)').bind(AI_LOG_KEPT),
+    ]);
+  },
+  // an entry the assistant wrote is one it may read back
   addEntry: async (text, starred, mood) => {
     await ensureSchema(env);
     const now = Date.now();
     const r = await env.DB.prepare('INSERT INTO notes (text, starred, private, created_at, updated_at) VALUES (?, ?, 0, ?, ?) RETURNING id, created_at').bind(text, bit(starred), now, now).first();
-    if (mood != null) await entryMood(env, r.id, mood).run();
+    await env.DB.batch([aiShare(env, 'note', r.id, true), ...(mood != null ? [entryMood(env, r.id, mood)] : [])]);
     return r;
   },
 });
+// The app is sent the recent entries in full, plus the ones a session needs (flagged or covered); older months are
+// fetched as they are opened (/api/notes?month=) and search asks the server (/api/search).
+const RECENT_DAYS = 62;
 async function state(env) {
   const now = Date.now(), today = dayOf(now);
   let d = await loadAll(env);
   if (await addRepeatSession(env, d, today)) d = await loadAll(env);
-  const u = await env.DB.prepare('SELECT drafts FROM ai_usage WHERE day = ?').bind(today).first();
+  const [u, all, last] = await env.DB.batch([
+    env.DB.prepare('SELECT drafts FROM ai_usage WHERE day = ?').bind(today),
+    env.DB.prepare('SELECT created_at FROM notes'),
+    env.DB.prepare('SELECT MAX(at) AS at FROM ai_log'),
+  ]);
+  const days = {};
+  for (const r of all.results) { const k = dayOf(r.created_at); days[k] = (days[k] || 0) + 1; }
+  const from = addDays(today, -RECENT_DAYS);
   return {
     tz: TZ, now, today,
-    settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0, remind: d.settings.remind !== '0', ai_connect: d.settings.ai_connect === '1' },
+    settings: { therapist: d.settings.therapist || '', repeat_every: Number(d.settings.repeat_every) || 0, remind: d.settings.remind !== '0', ai_connect: d.settings.ai_connect === '1', ai_write: d.settings.ai_write === '1', ai_scope: aiScope(d.settings), tags: customTags(d.settings.tags) },
     features: { email: !!env.EMAIL, backups: !!env.BACKUPS, mcp: mcpOn(env) },
-    notes: d.notes, sessions: d.sessions, items: d.items, moods: d.moods,
+    notes: d.notes.filter((n) => dayOf(n.created_at) >= from || n.starred || n.covered_session_id != null), notesFrom: from, days,
+    sessions: d.sessions, items: d.items, moods: d.moods,
     lastSession: lastHeld(d.sessions, d.items, today), nextSession: nextSession(d.sessions, d.items, today),
     onThisDay: onThisDay(d.notes, today),
     insights: insights(moodPoints(d.notes, d.moods), d.notes, d.sessions, today),
-    ai: { model: AI_MODEL, draftsToday: u ? u.drafts : 0, limit: DRAFTS_PER_DAY, enabled: !!env.AI },
+    ai: { model: AI_MODEL, draftsToday: u.results[0] ? u.results[0].drafts : 0, limit: DRAFTS_PER_DAY, enabled: !!env.AI, lastUsed: (last.results[0] && last.results[0].at) || null },
   };
 }
 
@@ -241,12 +299,12 @@ async function restore(env, body) {
     settings: Object.entries(b.settings).map(([k, v]) => P('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', k, v)),
   };
   const added = {};
-  const insertedMoods = new Set(), insertedNotes = new Set(); // check-in and entry ids this restore actually added
+  const insertedMoods = new Set(), insertedNotes = new Set(), insertedSessions = new Set(); // check-in and entry ids this restore actually added
   for (const [k, stmts] of Object.entries(groups)) {
     added[k] = 0;
     for (let i = 0; i < stmts.length; i += 100) {
       const res = await env.DB.batch(stmts.slice(i, i + 100));
-      res.forEach((r, j) => { added[k] += r.meta.changes; if (k === 'checkins' && r.meta.changes) insertedMoods.add(b.moods[i + j].id); if (k === 'notes' && r.meta.changes) insertedNotes.add(b.notes[i + j].id); });
+      res.forEach((r, j) => { added[k] += r.meta.changes; if (k === 'checkins' && r.meta.changes) insertedMoods.add(b.moods[i + j].id); if (k === 'notes' && r.meta.changes) insertedNotes.add(b.notes[i + j].id); if (k === 'sessions' && r.meta.changes) insertedSessions.add(b.sessions[i + j].id); });
     }
   }
   // tags only for the check-ins added above: a check-in that was already here keeps its own tags (restore never changes rows)
@@ -256,6 +314,9 @@ async function restore(env, body) {
     ...b.moods.filter((r) => insertedMoods.has(r.id)).flatMap((r) => r.tags.map((t) => P('INSERT OR IGNORE INTO mood_tags (mood_id, tag) VALUES (?, ?)', r.id, t))),
     ...mine.filter((r) => r.mood != null).map((r) => P('INSERT OR IGNORE INTO entry_mood (note_id, score) VALUES (?, ?)', r.id, r.mood)),
     ...mine.flatMap((r) => r.tags.map((t) => P('INSERT OR IGNORE INTO entry_tags (note_id, tag) VALUES (?, ?)', r.id, t))),
+    ...mine.filter((r) => r.passage).map((r) => P('INSERT OR IGNORE INTO entry_passage (note_id, text) VALUES (?, ?)', r.id, r.passage)),
+    ...mine.filter((r) => r.ai).map((r) => P("INSERT OR IGNORE INTO ai_shared (kind, ref_id) VALUES ('note', ?)", r.id)),
+    ...b.sessions.filter((r) => r.ai && insertedSessions.has(r.id)).map((r) => P("INSERT OR IGNORE INTO ai_shared (kind, ref_id) VALUES ('session', ?)", r.id)),
   ];
   added.tags = 0;
   for (let i = 0; i < tagStmts.length; i += 100) for (const r of await env.DB.batch(tagStmts.slice(i, i + 100))) added.tags += r.meta.changes;
@@ -264,7 +325,7 @@ async function restore(env, body) {
   return json({ ok: true, added, alreadyHere: rows.reduce((t, k) => t + groups[k].length, 0) - new_, skippedBad: b.bad });
 }
 
-// ---------- weekly backup (R2) and the evening-before reminder (email), from the daily cron ----------
+// ---------- daily backup (R2), emptying the trash, and the evening-before reminder (email), from the daily cron ----------
 async function exportData(env, now) {
   const d = await loadAll(env, true);
   const v = await env.DB.prepare('SELECT id, session_id, text, tone, created_at FROM summary_versions ORDER BY id').all();
@@ -293,7 +354,12 @@ async function sendMail(env, mail) {
 /** Once a day (early evening, Central). Logs what it did, never what the notes say. */
 async function daily(env, now = Date.now()) {
   const today = dayOf(now), done = [];
-  if (env.BACKUPS && dowOf(today) === 0) {
+  try { // entries deleted more than TRASH_DAYS ago go for good
+    await ensureSchema(env);
+    const r = await env.DB.prepare('DELETE FROM trash WHERE deleted_at < ?').bind(now - TRASH_DAYS * 864e5).run();
+    if (r.meta.changes) done.push('trash emptied of ' + r.meta.changes);
+  } catch (err) { console.error('trash failed', err && err.name); }
+  if (env.BACKUPS) {
     try { const b = await saveBackup(env, now); done.push('backup ' + b.name); } catch (err) { console.error('backup failed', err && err.name); done.push('backup failed'); }
   }
   if (env.EMAIL) {
@@ -327,13 +393,20 @@ async function api(request, env, url, user) {
     if (has(body, 'therapist')) { const t = str(body.therapist, LIM.therapist); if (t == null) return json({ error: 'Nothing to save.' }, 400); set.push(['therapist', t.trim()]); }
     if (has(body, 'remind')) set.push(['remind', body.remind ? '1' : '0']);
     if (has(body, 'ai_connect')) set.push(['ai_connect', body.ai_connect ? '1' : '0']);
+    if (has(body, 'ai_write')) set.push(['ai_write', body.ai_write ? '1' : '0']);
+    if (has(body, 'ai_scope')) { if (!AI_SCOPES.includes(body.ai_scope)) return json({ error: 'Pick what the AI may read.' }, 400); set.push(['ai_scope', body.ai_scope]); }
+    if (has(body, 'tags')) { // the owner's own tags (the built-in ones are always there)
+      if (!Array.isArray(body.tags) || body.tags.some((t) => cleanTag(t) == null)) return json({ error: 'A tag is up to 24 letters, numbers, spaces or hyphens.' }, 400);
+      if (cleanTags(body.tags, 1000).filter((t) => !MOOD_TAGS.includes(t)).length > CUSTOM_TAGS_MAX) return json({ error: `You can have up to ${CUSTOM_TAGS_MAX} tags of your own.` }, 400);
+      set.push(['tags', JSON.stringify(customTags(JSON.stringify(body.tags)))]);
+    }
     if (has(body, 'repeat_every')) { if (!REPEATS.includes(body.repeat_every)) return json({ error: 'Pick how often sessions repeat.' }, 400); set.push(['repeat_every', String(body.repeat_every)]); }
     if (!set.length) return json({ error: 'Nothing to save.' }, 400);
     await env.DB.batch([
       ...set.map(([k, v]) => env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, v)),
       ...(has(body, 'repeat_every') ? [env.DB.prepare("DELETE FROM settings WHERE key = 'repeat_made'")] : []), // a new schedule starts fresh
     ]);
-    return json({ ok: true, ...Object.fromEntries(set.map(([k, v]) => [k, k === 'repeat_every' ? Number(v) : k === 'remind' || k === 'ai_connect' ? v === '1' : v])) });
+    return json({ ok: true, ...Object.fromEntries(set.map(([k, v]) => [k, k === 'repeat_every' ? Number(v) : k === 'tags' ? JSON.parse(v) : k === 'remind' || k === 'ai_connect' || k === 'ai_write' ? v === '1' : v])) });
   }
   if (p === '/api/prep' && m === 'GET') {
     const d = await loadAll(env);
@@ -368,6 +441,22 @@ async function api(request, env, url, user) {
   // journal entries (the `notes` table). An entry has text, and optionally a mood (1-5), tags, a "bring to session"
   // star and a day other than today (back-dated; never the future).
   const dayArg = (v) => (validDay(v) && v <= dayOf(now) ? v : null);
+  if (p === '/api/notes' && m === 'GET') { // one month of the journal
+    const month = url.searchParams.get('month');
+    if (!validMonth(month)) return json({ error: 'Pick a month.' }, 400);
+    return json({ month, notes: await monthNotes(env, month) });
+  }
+  const jm = p.match(/^\/api\/journal\/(\d{4}-\d{2})\.md$/);
+  if (jm && m === 'GET') { // the same month as a text file to keep
+    if (!validMonth(jm[1])) return json({ error: 'Not found' }, 404);
+    return new Response(journalText(await monthNotes(env, jm[1]), jm[1]), { headers: { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="journal-${jm[1]}.md"` } });
+  }
+  if (p === '/api/search' && m === 'POST') { // entries with every word, newest first (sessions and homework are searched in the app)
+    const words = [...new Set((str(body.q, 200) || '').toLowerCase().split(/\s+/).filter(Boolean))].slice(0, 8);
+    if (!words.length) return json({ notes: [] });
+    const r = await env.DB.prepare(`SELECT ${NOTE_COLS} FROM notes WHERE ${words.map(() => "text LIKE ? ESCAPE '\\'").join(' AND ')} ORDER BY created_at DESC, id DESC LIMIT 100`).bind(...words.map((w) => '%' + w.replace(/[\\%_]/g, '\\$&') + '%')).all();
+    return json({ notes: await decorate(env, r.results) });
+  }
   if (p === '/api/notes' && m === 'POST') {
     const text = (str(body.text, LIM.note) || '').trim();
     if (!text) return json({ error: 'Write something first.' }, 400);
@@ -380,7 +469,7 @@ async function api(request, env, url, user) {
     const r = await env.DB.prepare('INSERT INTO notes (text, starred, private, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING id, created_at')
       .bind(text, bit(body.starred), bit(body.private), at, now).first();
     const tags = cleanTags(body.tags);
-    const extra = [...(mood != null ? [entryMood(env, r.id, mood)] : []), ...(tags.length ? entryTags(env, r.id, tags) : [])];
+    const extra = [...(mood != null ? [entryMood(env, r.id, mood)] : []), ...(tags.length ? entryTags(env, r.id, tags) : []), ...(body.ai ? [aiShare(env, 'note', r.id, true)] : [])];
     if (extra.length) await env.DB.batch(extra);
     return json({ ok: true, id: r.id, created_at: r.created_at, mood, tags }, 201);
   }
@@ -391,14 +480,24 @@ async function api(request, env, url, user) {
     if (!n) return json({ error: 'Not found' }, 404);
     await ensureSchema(env);
     if (m === 'DELETE') {
-      await env.DB.batch([env.DB.prepare('DELETE FROM entry_mood WHERE note_id = ?').bind(id), env.DB.prepare('DELETE FROM entry_tags WHERE note_id = ?').bind(id), env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id)]);
-      return json({ ok: true });
+      // kept in Recently deleted for TRASH_DAYS, unless it is a draft the writing box is throwing away (discard)
+      const keep = body.discard ? [] : [env.DB.prepare("INSERT INTO trash (kind, ref_id, data, deleted_at) VALUES ('note', ?, ?, ?)").bind(id, JSON.stringify((await decorate(env, [n]))[0]), now)];
+      await env.DB.batch([...keep, entryMood(env, id, null), entryTags(env, id, [])[0], entryPassage(env, id, null), aiShare(env, 'note', id, false), env.DB.prepare('DELETE FROM notes WHERE id = ?').bind(id)]);
+      return json({ ok: true, trashed: !body.discard });
     }
     if (m === 'PUT') {
       const ch = {};
       if (has(body, 'text')) { const t = (str(body.text, LIM.note) || '').trim(); if (!t) return json({ error: "An entry can't be empty. Delete it instead." }, 400); ch.text = t; }
       if (has(body, 'starred')) ch.starred = bit(body.starred);
       if (has(body, 'private')) ch.private = bit(body.private);
+      // a passage picked out of the entry for the session: setting one flags the entry, un-flagging clears it
+      let passage;
+      if (has(body, 'passage')) {
+        if (body.passage != null && typeof body.passage !== 'string') return json({ error: 'Pick some text.' }, 400);
+        passage = (str(body.passage || '', LIM.passage) || '').trim() || null;
+        if (passage) ch.starred = 1;
+      }
+      if (ch.starred === 0) passage = null;
       if (has(body, 'day')) { const day = dayArg(body.day); if (!day) return json({ error: 'Pick a valid day (not in the future).' }, 400); if (day !== dayOf(n.created_at)) ch.created_at = atDay(day, n.created_at); }
       const mood = moodOf(body);
       if (Number.isNaN(mood)) return json({ error: 'Pick a mood from 1 to 5.' }, 400);
@@ -410,10 +509,45 @@ async function api(request, env, url, user) {
         } else { ch.covered_at = null; ch.covered_session_id = null; }
       }
       const tags = has(body, 'tags') ? cleanTags(body.tags) : undefined;
-      await env.DB.batch([updateRow(env, 'notes', id, { ...ch, updated_at: now }), ...(mood !== undefined ? [entryMood(env, id, mood)] : []), ...(tags ? entryTags(env, id, tags) : [])]);
+      await env.DB.batch([updateRow(env, 'notes', id, { ...ch, updated_at: now }), ...(mood !== undefined ? [entryMood(env, id, mood)] : []), ...(tags ? entryTags(env, id, tags) : []),
+        ...(passage !== undefined ? [entryPassage(env, id, passage)] : []), ...(has(body, 'ai') ? [aiShare(env, 'note', id, !!body.ai)] : [])]);
       const u = { text: n.text, starred: n.starred, private: n.private, covered_at: n.covered_at, covered_session_id: n.covered_session_id, created_at: n.created_at, ...ch };
-      return json({ ok: true, note: { id, ...u, updated_at: now, ...(mood !== undefined ? { mood } : {}), ...(tags ? { tags } : {}) } });
+      return json({ ok: true, note: { id, ...u, updated_at: now, ...(mood !== undefined ? { mood } : {}), ...(tags ? { tags } : {}), ...(passage !== undefined ? { passage } : {}), ...(has(body, 'ai') ? { ai: bit(body.ai) } : {}) } });
     }
+  }
+
+  // recently deleted entries: listed, put back, or removed for good
+  const trashRow = (r) => { let d = {}; try { d = JSON.parse(r.data); } catch {} return { r, d }; };
+  if (p === '/api/trash' && m === 'GET') {
+    await ensureSchema(env);
+    const rows = await env.DB.prepare('SELECT id, data, deleted_at FROM trash WHERE deleted_at >= ? ORDER BY deleted_at DESC, id DESC LIMIT 200').bind(now - TRASH_DAYS * 864e5).all();
+    return json({ days: TRASH_DAYS, items: rows.results.map(trashRow).map(({ r, d }) => ({ id: r.id, deleted_at: r.deleted_at, created_at: d.created_at || null, text: String(d.text || '').slice(0, 400), long: String(d.text || '').length > 400, days_left: Math.max(0, TRASH_DAYS - Math.floor((now - r.deleted_at) / 864e5)) })) });
+  }
+  if (p === '/api/trash' && m === 'DELETE') { await ensureSchema(env); const r = await env.DB.prepare('DELETE FROM trash').run(); return json({ ok: true, removed: r.meta.changes }); }
+  const tm = p.match(/^\/api\/trash\/(\d{1,12})(\/restore)?$/);
+  if (tm) {
+    await ensureSchema(env);
+    const row = await env.DB.prepare('SELECT id, data, deleted_at FROM trash WHERE id = ?').bind(Number(tm[1])).first();
+    if (!row) return json({ error: 'Not found' }, 404);
+    if (!tm[2] && m === 'DELETE') { await env.DB.prepare('DELETE FROM trash WHERE id = ?').bind(row.id).run(); return json({ ok: true }); }
+    if (tm[2] && m === 'POST') {
+      const one = cleanBackup({ app: 'Notes', notes: [trashRow(row).d] }); // the same checks as a restore from a file
+      const e = one && one.notes[0];
+      if (!e) return json({ error: "That entry can't be put back." }, 400);
+      // its old id if that is still free, else a new one
+      const free = !(await env.DB.prepare('SELECT 1 FROM notes WHERE id = ?').bind(e.id).first());
+      const ses = e.covered_session_id != null && (await env.DB.prepare('SELECT id FROM therapy_sessions WHERE id = ?').bind(e.covered_session_id).first()) ? e.covered_session_id : null;
+      const ins = await env.DB.prepare(`INSERT INTO notes (${free ? 'id, ' : ''}text, starred, private, covered_at, covered_session_id, created_at, updated_at) VALUES (${free ? '?, ' : ''}?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+        .bind(...(free ? [e.id] : []), e.text, e.starred, e.private, e.covered_at, ses, e.created_at, e.updated_at).first();
+      await env.DB.batch([entryMood(env, ins.id, e.mood), ...entryTags(env, ins.id, e.tags), entryPassage(env, ins.id, e.passage), aiShare(env, 'note', ins.id, !!e.ai), env.DB.prepare('DELETE FROM trash WHERE id = ?').bind(row.id)]);
+      return json({ ok: true, id: ins.id, created_at: e.created_at });
+    }
+  }
+  // what a connected AI did: which tool and when, the newest first (never what was asked or answered)
+  if (p === '/api/ai-log' && m === 'GET') {
+    await ensureSchema(env);
+    const r = await env.DB.prepare('SELECT at, tool, ok FROM ai_log ORDER BY id DESC LIMIT 30').all();
+    return json({ kept: AI_LOG_KEPT, log: r.results });
   }
 
   // mood check-ins. A before/after check-in replaces that session's earlier one for the same phase.
@@ -467,6 +601,7 @@ async function api(request, env, url, user) {
     const id = Number(sm[1]);
     const ses = await env.DB.prepare('SELECT * FROM therapy_sessions WHERE id = ?').bind(id).first();
     if (!ses) return json({ error: 'Not found' }, 404);
+    await ensureSchema(env);
     if (sm[2] === '/draft' && m === 'POST') return draft(env, id, body);
     if (sm[2] === '/versions' && m === 'GET') {
       const v = await env.DB.prepare('SELECT id, text, tone, created_at FROM summary_versions WHERE session_id = ? ORDER BY id DESC').bind(id).all();
@@ -492,9 +627,9 @@ async function api(request, env, url, user) {
       if (has(body, 'discussed')) { const t = str(body.discussed, LIM.discussed); if (t != null) ch.discussed = t; }
       if (has(body, 'discussed_private')) ch.discussed_private = bit(body.discussed_private);
       if (has(body, 'summary')) { const t = str(body.summary, LIM.summary); if (t != null) ch.summary = t; ch.summary_at = now; if (typeof body.summary_tone === 'string' && Object.hasOwn(TONES, body.summary_tone)) ch.summary_tone = body.summary_tone; }
-      await updateRow(env, 'therapy_sessions', id, { ...ch, updated_at: now }).run();
+      await env.DB.batch([updateRow(env, 'therapy_sessions', id, { ...ch, updated_at: now }), ...(has(body, 'ai') ? [aiShare(env, 'session', id, !!body.ai)] : [])]);
       const u = { date: ses.date, discussed: ses.discussed, discussed_private: ses.discussed_private, summary: ses.summary, summary_tone: ses.summary_tone, summary_at: ses.summary_at, ...ch };
-      return json({ ok: true, session: { id, ...u, updated_at: now } });
+      return json({ ok: true, session: { id, ...u, updated_at: now, ...(has(body, 'ai') ? { ai: bit(body.ai) } : {}) } });
     }
     if (!sm[2] && m === 'DELETE') {
       await env.DB.batch([
@@ -502,6 +637,7 @@ async function api(request, env, url, user) {
         env.DB.prepare('DELETE FROM summary_versions WHERE session_id = ?').bind(id),
         env.DB.prepare('UPDATE notes SET covered_session_id = NULL WHERE covered_session_id = ?').bind(id),
         env.DB.prepare('UPDATE mood_checkins SET session_id = NULL, phase = NULL WHERE session_id = ?').bind(id), // keep the mood history
+        aiShare(env, 'session', id, false),
         env.DB.prepare('DELETE FROM therapy_sessions WHERE id = ?').bind(id),
       ]);
       return json({ ok: true });

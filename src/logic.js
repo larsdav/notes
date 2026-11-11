@@ -4,7 +4,7 @@
 export const TZ = 'America/Chicago';
 const DAY_MS = 86400000;
 /** Longest text the app keeps, per field. */
-export const LIM = { note: 20000, discussed: 20000, item: 1000, summary: 10000, therapist: 80, mood: 200, passkeyName: 60 };
+export const LIM = { passage: 2000, note: 20000, discussed: 20000, item: 1000, summary: 10000, therapist: 80, mood: 200, passkeyName: 60 };
 
 // ---------- time ----------
 const fmt = new Intl.DateTimeFormat('en-US', {
@@ -76,7 +76,9 @@ export function prepSheet(notes, sessions, items, today, therapist = '', moods =
     hiddenPrivate: flagged.filter((n) => n.private).length + hw.filter((i) => i.private).length + mood.hidden,
   };
 }
-const pubNote = (n) => ({ id: n.id, text: n.text, starred: !!n.starred, created_at: n.created_at });
+/** What a flagged entry brings to the session: the passage picked out of it, or the whole entry. */
+export const topicText = (n) => (n.passage && n.passage.trim()) || n.text;
+const pubNote = (n) => ({ id: n.id, text: topicText(n), starred: !!n.starred, created_at: n.created_at });
 
 // ---------- AI summary prompt ----------
 export const TONES = {
@@ -110,10 +112,10 @@ export function buildSummaryPrompt({ session, items = [], notes = [], tone = 'wa
   const keepItem = (i) => !i.private && !exItems.has(i.id) && clean(i.text);
   const takeaways = mine.filter((i) => i.kind === 'takeaway' && keepItem(i));
   const homework = mine.filter((i) => i.kind === 'homework' && keepItem(i));
-  const topics = notes.filter((n) => n.covered_session_id === session.id && !n.private && !exNotes.has(n.id) && clean(n.text));
+  const topics = notes.filter((n) => n.covered_session_id === session.id && !n.private && !exNotes.has(n.id) && clean(topicText(n)));
   const discussed = !session.discussed_private && !exclude.discussed && clean(session.discussed) ? clean(session.discussed) : '';
   const parts = [];
-  if (topics.length) parts.push('Topics I brought to the session:\n' + topics.map((n) => '- ' + clean(n.text)).join('\n'));
+  if (topics.length) parts.push('Topics I brought to the session:\n' + topics.map((n) => '- ' + clean(topicText(n))).join('\n'));
   if (discussed) parts.push('What we discussed:\n' + discussed);
   if (takeaways.length) parts.push('Key takeaways:\n' + takeaways.map((i) => '- ' + clean(i.text)).join('\n'));
   if (homework.length) parts.push('Homework / goals I am working on:\n' + homework.map((i) => '- ' + clean(i.text)).join('\n'));
@@ -143,8 +145,21 @@ export const isQuotaError = (msg) => /4006|daily free allocation|neurons? (limit
 export const MOOD_LABELS = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
 export const PHASES = ['before', 'after'];
 export const MOOD_TAGS = ['sleep', 'work', 'family', 'relationship', 'health', 'money', 'friends', 'exercise'];
-/** Known tags only, each once, in list order. */
-export const cleanTags = (v) => (Array.isArray(v) ? MOOD_TAGS.filter((t) => v.includes(t)) : []);
+/** The tags the app starts with; the owner can add their own (Settings), and any tag of the right shape is kept. */
+export const TAG_LEN = 24, TAGS_PER_ENTRY = 12, CUSTOM_TAGS_MAX = 40;
+/** A tag as stored: lower case, single spaces, letters, digits, spaces and hyphens, at most TAG_LEN long; null if it isn't one. */
+export function cleanTag(t) {
+  if (typeof t !== 'string') return null;
+  const x = t.toLowerCase().replace(/\s+/g, ' ').trim();
+  return x.length <= TAG_LEN && /^[\p{L}\p{N}][\p{L}\p{N} -]*$/u.test(x) ? x : null;
+}
+/** Usable tags only, each once, in A to Z order (the order the database gives them back in). */
+export const cleanTags = (v, max = TAGS_PER_ENTRY) => (Array.isArray(v) ? [...new Set(v.map(cleanTag).filter(Boolean))].slice(0, max).sort() : []);
+/** The owner's own tags from the `tags` setting (a JSON list), without the built-in ones. */
+export function customTags(setting) {
+  let v = []; try { v = JSON.parse(setting || '[]'); } catch {}
+  return cleanTags(v, CUSTOM_TAGS_MAX + MOOD_TAGS.length).filter((t) => !MOOD_TAGS.includes(t)).slice(0, CUSTOM_TAGS_MAX);
+}
 const r1 = (x) => Math.round(x * 10) / 10;
 
 /**
@@ -299,10 +314,10 @@ export function cleanBackup(data) {
   const take = (list, ok, map, into) => {
     for (const r of Array.isArray(list) ? list : []) { if (r && typeof r === 'object' && ok(r)) into.push(map(r)); else out.bad++; }
   };
-  take(data.notes, (r) => isId(r.id) && isText(r.text, LIM.note, false) && optInt(r.covered_at) && optInt(r.covered_session_id) && isInt(r.created_at) && isInt(r.updated_at) && (r.mood == null || isScore(r.mood)),
-    (r) => ({ id: r.id, text: r.text, starred: bit(r.starred), private: bit(r.private), covered_at: r.covered_at ?? null, covered_session_id: r.covered_session_id ?? null, created_at: r.created_at, updated_at: r.updated_at, mood: r.mood ?? null, tags: cleanTags(r.tags) }), out.notes);
+  take(data.notes, (r) => isId(r.id) && isText(r.text, LIM.note, false) && optInt(r.covered_at) && optInt(r.covered_session_id) && isInt(r.created_at) && isInt(r.updated_at) && (r.mood == null || isScore(r.mood)) && isText(r.passage ?? '', LIM.passage),
+    (r) => ({ id: r.id, text: r.text, starred: bit(r.starred), private: bit(r.private), covered_at: r.covered_at ?? null, covered_session_id: r.covered_session_id ?? null, created_at: r.created_at, updated_at: r.updated_at, mood: r.mood ?? null, tags: cleanTags(r.tags), passage: r.passage || null, ai: bit(r.ai) }), out.notes);
   take(data.sessions, (r) => isId(r.id) && validDay(r.date) && isText(r.discussed ?? '', LIM.discussed) && isText(r.summary ?? '', LIM.summary) && (r.summary_tone == null || Object.hasOwn(TONES, r.summary_tone)) && optInt(r.summary_at) && isInt(r.created_at) && isInt(r.updated_at),
-    (r) => ({ id: r.id, date: r.date, discussed: r.discussed ?? '', discussed_private: bit(r.discussed_private), summary: r.summary ?? '', summary_tone: r.summary_tone ?? null, summary_at: r.summary_at ?? null, created_at: r.created_at, updated_at: r.updated_at }), out.sessions);
+    (r) => ({ id: r.id, date: r.date, discussed: r.discussed ?? '', discussed_private: bit(r.discussed_private), summary: r.summary ?? '', summary_tone: r.summary_tone ?? null, summary_at: r.summary_at ?? null, created_at: r.created_at, updated_at: r.updated_at, ai: bit(r.ai) }), out.sessions);
   take(data.items, (r) => isId(r.id) && isId(r.session_id) && (r.kind === 'takeaway' || r.kind === 'homework') && isText(r.text, LIM.item, false) && optInt(r.done_at) && isInt(r.created_at),
     (r) => ({ id: r.id, session_id: r.session_id, kind: r.kind, text: r.text, private: bit(r.private), done: bit(r.done), done_at: r.done_at ?? null, created_at: r.created_at }), out.items);
   take(data.mood_checkins, (r) => isId(r.id) && validDay(r.day) && isScore(r.score) && isText(r.note ?? '', LIM.mood) && optInt(r.session_id) && (r.phase == null || PHASES.includes(r.phase)) && (r.phase == null) === (r.session_id == null) && isInt(r.created_at),
@@ -312,11 +327,15 @@ export function cleanBackup(data) {
   const st = data.settings && typeof data.settings === 'object' ? data.settings : {};
   if (isText(st.therapist, LIM.therapist)) out.settings.therapist = st.therapist.trim();
   if (REPEATS.map(String).includes(st.repeat_every)) out.settings.repeat_every = st.repeat_every;
+  if (typeof st.tags === 'string' && customTags(st.tags).length) out.settings.tags = JSON.stringify(customTags(st.tags));
+  // the AI connection's switches are never restored: a backup file must not be able to open the journal to an AI
   return out;
 }
 
-// ---------- weekly backup, evening-before reminder ----------
-export const BACKUPS_KEPT = 12;
+// ---------- daily backup, evening-before reminder ----------
+export const BACKUPS_KEPT = 30;
+/** Days a deleted entry stays in Recently deleted. */
+export const TRASH_DAYS = 30;
 export const backupName = (day) => `notes-backup-${day}.json`;
 export const isBackupName = (s) => typeof s === 'string' && /^notes-backup-\d{4}-\d{2}-\d{2}\.json$/.test(s);
 /** 0 = Sunday ... 6 = Saturday for a "YYYY-MM-DD" day. */
@@ -339,4 +358,28 @@ export function sessionReminder(notes, sessions, items, today, appUrl = '') {
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const html = `<div style="font:16px/1.5 system-ui,-apple-system,sans-serif;color:#1f2933;max-width:520px"><p>You have a session tomorrow.</p><p>${esc(line)}</p><p>A few minutes with the prep sheet tonight can help.</p>${appUrl ? `<p><a href="${esc(appUrl)}">Open Notes</a></p>` : ''}<p style="color:#6b7280;font-size:13px">Turn this reminder off in Notes under Settings.</p></div>`;
   return { for: next.date, subject: 'Notes: a session tomorrow', text, html };
+}
+
+// ---------- a month of the journal as text ----------
+const monthName = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+const dayName = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
+const clock = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit' });
+const utcNoon = (day) => new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10), 12));
+export const validMonth = (m) => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m) && validDay(m + '-01');
+/**
+ * One month of entries as plain Markdown, oldest day first, for reading or keeping. It is the owner's own copy, so
+ * private entries are in it (marked as such).
+ */
+export function journalText(notes, month) {
+  const mine = notes.filter((n) => dayOf(n.created_at).startsWith(month)).sort(byAge);
+  const out = [`# Journal: ${monthName.format(utcNoon(month + '-01'))}`, ''];
+  if (!mine.length) out.push('Nothing written this month.', '');
+  let day = '';
+  for (const n of mine) {
+    const d = dayOf(n.created_at);
+    if (d !== day) { day = d; out.push(`## ${dayName.format(utcNoon(d))}`, ''); }
+    const bits = [clock.format(new Date(n.created_at)), n.mood != null ? `mood ${n.mood} of 5 (${MOOD_LABELS[n.mood]})` : '', (n.tags || []).join(', '), n.private ? 'private' : ''].filter(Boolean);
+    out.push(`*${bits.join(' · ')}*`, '', n.text, '');
+  }
+  return out.join('\n');
 }
