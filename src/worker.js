@@ -180,7 +180,7 @@ async function addRepeatSession(env, d, today) {
 // The AI connection (/mcp) exists only once its Access application's AUD tag is set. What it may do is the owner's
 // choice in Settings, all off by default: read at all (ai_connect), add entries (ai_write), and how much it reads
 // (ai_scope: 'marked' = only entries and sessions marked for it, 'all' = everything not private).
-const mcpOn = (env) => !!String(env.ACCESS_MCP_AUD || '').trim();
+const mcpOn = (env) => listOf(env.ACCESS_MCP_AUD).length > 0;
 const AI_SCOPES = ['marked', 'all'];
 const aiScope = (settings) => (settings.ai_scope === 'all' ? 'all' : 'marked');
 const AI_LOG_KEPT = 200;
