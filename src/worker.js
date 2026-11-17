@@ -68,10 +68,10 @@ function accessKeys(issuer, env, dev) {
  * service token. Each audience opens only its own side: an app sign-in can't call /mcp, and an AI's token can't call /api.
  */
 async function accessUser(request, env, url, mcp = false) {
-  const issuer = teamIssuer(env.ACCESS_TEAM_DOMAIN), aud = String((mcp ? env.ACCESS_MCP_AUD : env.ACCESS_AUD) || '').trim();
+  const issuer = teamIssuer(env.ACCESS_TEAM_DOMAIN), aud = listOf(mcp ? env.ACCESS_MCP_AUD : env.ACCESS_AUD);
   const emails = listOf(env.ACCESS_EMAILS), services = mcp ? [] : listOf(env.ACCESS_SERVICE_TOKENS);
   const dev = !!env.ACCESS_DEV_CERTS;
-  if (!issuer || !aud || !(emails.length || services.length) || (dev && !LOCAL_HOSTS.has(url.hostname))) return { error: 'Sign-in is not configured yet.', status: 503 };
+  if (!issuer || !aud.length || !(emails.length || services.length) || (dev && !LOCAL_HOSTS.has(url.hostname))) return { error: 'Sign-in is not configured yet.', status: 503 };
   const token = request.headers.get('cf-access-jwt-assertion');
   if (!token) return { error: 'Signed out', status: 401 };
   let user = null;
