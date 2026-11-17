@@ -4,10 +4,10 @@
 wrangler[^|;&]*[[:space:]](deploy|publish)
 wrangler[^|;&]*[[:space:]]versions[[:space:]]+(deploy|upload)
 wrangler[^|;&]*[[:space:]](-r|--remote)([[:space:]=]|$)
-npm[[:space:]]+run[[:space:]]+dev[^|;&]*--remote
+npm[[:space:]]+run[[:space:]]+dev[^|;&]*[[:space:]](-r|--remote)([[:space:]=]|$)
 wrangler[^|;&]*[[:space:]]secret[[:space:]]
 wrangler[[:space:]]+(delete|rollback)
 wrangler[^|;&]*[[:space:]]d1[[:space:]]+time-travel[[:space:]]+restore
-wrangler[^|;&]*[[:space:]](d1|kv|queues|hyperdrive|email|workflows)[[:space:]]+[^|;&]*(create|delete|update|trigger)
+wrangler[^|;&]*[[:space:]](d1|kv|queues|hyperdrive|email|workflows|vectorize)([[:space:]]+[a-z][a-z-]*){0,3}[[:space:]]+(create|delete|update|trigger)([[:space:]]|$)
 wrangler[^|;&]*[[:space:]]r2[[:space:]]+bucket[[:space:]]
 node[[:space:]]+(\./)?scripts/mk-deploy\.mjs[[:space:]]+(deploy|schema|sql)
