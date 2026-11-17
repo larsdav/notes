@@ -12,7 +12,7 @@ assets) with D1, Workers AI, R2 and Email Routing, behind Cloudflare Access, plu
 - One test file: `node --test test/logic.test.mjs`.
 - **API and UI tests, on a local server only** (about a minute; no Cloudflare login):
   ```sh
-  node scripts/mk-deploy.mjs devvars && npx wrangler d1 execute weekly-notes --local --file schema.sql
+  npm run build && node scripts/mk-deploy.mjs devvars && npx wrangler d1 execute weekly-notes --local --file schema.sql
   npx wrangler dev --config wrangler.local.toml --port 8787 &
   BASE=http://localhost:8787 node test/api.mjs main        # also: features, mcp, journal
   BASE=http://localhost:8787 SHOTS=$(mktemp -d) CHROME=/opt/pw-browsers/chromium node test/ui.mjs
