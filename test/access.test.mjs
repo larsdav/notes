@@ -72,3 +72,11 @@ test('signing keys are cached, refreshed for a new key id at most once a minute,
   assert.ok(await get('k1'), 'refresh failed: old keys kept'); assert.equal(calls, 3);
   assert.ok(await get('k1')); assert.equal(calls, 3, 'no retry storm after a failure');
 });
+
+test('a comma-separated audience list lets in tokens for any of those Access applications, and no other', async () => {
+  const two = { ...opts, aud: 'old-app-aud, ' + DEV.aud };
+  assert.deepEqual(await verifyAccess(await signToken(k.privateJwk, 'k1', { email: DEV.email, aud: DEV.aud }), two), { email: DEV.email });
+  assert.deepEqual(await verifyAccess(await signToken(k.privateJwk, 'k1', { email: DEV.email, aud: ['old-app-aud'] }), two), { email: DEV.email });
+  assert.equal(await verifyAccess(await signToken(k.privateJwk, 'k1', { email: DEV.email, aud: ['another-app'] }), two), null);
+  assert.equal(await verifyAccess(await signToken(k.privateJwk, 'k1', { email: DEV.email, aud: DEV.aud }), { ...opts, aud: ' , ' }), null);
+});

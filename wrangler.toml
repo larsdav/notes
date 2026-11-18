@@ -45,6 +45,7 @@ allowed_destination_addresses = ["therealdavidlarsen@gmail.com"]
 [vars]
 ACCESS_TEAM_DOMAIN = "therealdavidlarsen.cloudflareaccess.com"
 # Audience (AUD) tag of the Access application "Notes"; the Worker refuses tokens for any other app
+# may list several audience tags, comma-separated, while moving to a new Access application
 ACCESS_AUD = "b8f1db8f680056d6955b44f98ec5eda082c8e481d2c78184840ceda100ae9618"
 # Who may use the app (comma-separated). The Access policy "Only David" must allow them too.
 ACCESS_EMAILS = "therealdavidlarsen@gmail.com"

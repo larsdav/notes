@@ -249,7 +249,9 @@ mood_checkins, settings, ai_usage).
 - The Zero Trust Access application **Notes** covers `weekly-notes.therealdavidlarsen.workers.dev` (and the Worker
   itself). Its policy **Only David** allows one email, the login method is a one-time PIN by email, and a sign-in
   lasts 30 days. It is the same setup as the Daily Word app.
-- The Worker's settings are in `wrangler.toml` `[vars]`: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` (the Notes app's AUD tag)
+- The Worker's settings are in `wrangler.toml` `[vars]`: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` (the Notes app's AUD tag;
+  several, comma-separated, while moving to a new Access application, such as Cloudflare's own Access for the Worker,
+  which signs in members of the Cloudflare account, so the move needs no lockout)
   and `ACCESS_EMAILS`. `scripts/mk-deploy.mjs deploy` sends them with every deploy. To let someone else in, add their
   email both to the Access policy and to `ACCESS_EMAILS`.
 - `ACCESS_SERVICE_TOKENS` (optional, for the live smoke test): see Develop and test.
