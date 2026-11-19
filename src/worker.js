@@ -1,6 +1,6 @@
 // Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user, signed in through Cloudflare Access.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, LIM, dayOf, validDay, atDay, lastHeld, moodPoints, onThisDay, isScore, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, cleanTag, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, sessionReminder, addDays, customTags, CUSTOM_TAGS_MAX, MOOD_TAGS, TRASH_DAYS, validMonth, journalText } from './logic.js';
+import { TZ, LIM, dayOf, validDay, atDay, lastHeld, moodPoints, onThisDay, isScore, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, sessionReminder, addDays, customTags, CUSTOM_TAGS_MAX, MOOD_TAGS, TRASH_DAYS, validMonth, journalText, checkField } from './logic.js';
 import { teamIssuer, listOf, keyStore, verifyAccess } from './access.js';
 import { mcpFetch } from './mcp.js';
 
@@ -396,8 +396,10 @@ async function api(request, env, url, user) {
     if (has(body, 'ai_write')) set.push(['ai_write', body.ai_write ? '1' : '0']);
     if (has(body, 'ai_scope')) { if (!AI_SCOPES.includes(body.ai_scope)) return json({ error: 'Pick what the AI may read.' }, 400); set.push(['ai_scope', body.ai_scope]); }
     if (has(body, 'tags')) { // the owner's own tags (the built-in ones are always there)
-      if (!Array.isArray(body.tags) || body.tags.some((t) => cleanTag(t) == null)) return json({ error: 'A tag is up to 24 letters, numbers, spaces or hyphens.' }, 400);
-      if (cleanTags(body.tags, 1000).filter((t) => !MOOD_TAGS.includes(t)).length > CUSTOM_TAGS_MAX) return json({ error: `You can have up to ${CUSTOM_TAGS_MAX} tags of your own.` }, 400);
+      if (!Array.isArray(body.tags)) return json({ error: checkField('tag', '_') }, 400);
+      for (const t of body.tags) { const bad = checkField('tag', t, {}); if (bad) return json({ error: bad }, 400); }
+      const own = cleanTags(body.tags, 1000).filter((t) => !MOOD_TAGS.includes(t));
+      if (own.length > CUSTOM_TAGS_MAX) return json({ error: checkField('tag', own[own.length - 1], { ownCount: own.length - 1 }) }, 400);
       set.push(['tags', JSON.stringify(customTags(JSON.stringify(body.tags)))]);
     }
     if (has(body, 'repeat_every')) { if (!REPEATS.includes(body.repeat_every)) return json({ error: 'Pick how often sessions repeat.' }, 400); set.push(['repeat_every', String(body.repeat_every)]); }
@@ -459,11 +461,13 @@ async function api(request, env, url, user) {
   }
   if (p === '/api/notes' && m === 'POST') {
     const text = (str(body.text, LIM.note) || '').trim();
-    if (!text) return json({ error: 'Write something first.' }, 400);
+    const bad = checkField('entryText', text);
+    if (bad) return json({ error: bad }, 400);
     const mood = moodOf(body) ?? null;
     if (Number.isNaN(mood)) return json({ error: 'Pick a mood from 1 to 5.' }, 400);
-    const day = body.day == null ? null : dayArg(body.day);
-    if (body.day != null && !day) return json({ error: 'Pick a valid day (not in the future).' }, 400);
+    const badDay = body.day == null ? null : typeof body.day !== 'string' || !body.day ? 'Pick today or an earlier day.' : checkField('entryDay', body.day, { today: dayOf(now) });
+    if (badDay) return json({ error: badDay }, 400);
+    const day = body.day == null ? null : body.day;
     await ensureSchema(env);
     const at = day && day !== dayOf(now) ? atDay(day, now) : now;
     const r = await env.DB.prepare('INSERT INTO notes (text, starred, private, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING id, created_at')
@@ -592,7 +596,9 @@ async function api(request, env, url, user) {
 
   // therapy sessions
   if (p === '/api/sessions' && m === 'POST') {
-    const date = validDay(body.date) ? body.date : dayOf(now);
+    const bad = checkField('sessionDate', body.date);
+    if (bad) return json({ error: bad }, 400);
+    const date = body.date;
     const r = await env.DB.prepare('INSERT INTO therapy_sessions (date, created_at, updated_at) VALUES (?, ?, ?) RETURNING id').bind(date, now, now).first();
     return json({ ok: true, id: r.id, date }, 201);
   }
@@ -617,7 +623,8 @@ async function api(request, env, url, user) {
     if (sm[2] === '/items' && m === 'POST') {
       const kind = body.kind === 'homework' ? 'homework' : body.kind === 'takeaway' ? 'takeaway' : null;
       const text = (str(body.text, LIM.item) || '').trim();
-      if (!kind || !text) return json({ error: 'Write something first.' }, 400);
+      const bad = kind ? checkField('itemText', text, { item: kind }) : 'Write something first.';
+      if (bad) return json({ error: bad }, 400);
       const r = await env.DB.prepare('INSERT INTO items (session_id, kind, text, private, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id').bind(id, kind, text, bit(body.private), now).first();
       return json({ ok: true, id: r.id }, 201);
     }

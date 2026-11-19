@@ -1,7 +1,8 @@
 // Unit tests for the pure logic: carry-over, prep sheet, privacy in the AI prompt, sessions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, topics, atDay, monthsBack, onThisDay, writingStats, moodPoints, prepSheet, buildSummaryPrompt, extractText, isQuotaError, SYSTEM_PROMPT, moodByDay, beforeAfter, topWords, insights, moodSince, cleanTags, tagInsights, nextRepeatDate, cleanBackup } from '../src/logic.js';
+import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, topics, atDay, monthsBack, onThisDay, writingStats, moodPoints, prepSheet, buildSummaryPrompt, extractText, isQuotaError, SYSTEM_PROMPT, moodByDay, beforeAfter, topWords, insights, moodSince, cleanTags, tagInsights, nextRepeatDate, cleanBackup, checkField } from '../src/logic.js';
+import { readFileSync } from 'node:fs';
 
 // Chicago noon on a day, as epoch ms (CDT/CST handled by picking UTC 17:00/18:00, both still that day)
 const at = (day, hh = 12) => Date.parse(`${day}T${String(hh + 5).padStart(2, '0')}:00:00Z`);
@@ -321,4 +322,64 @@ test('backup names and weekdays', () => {
   assert.ok(isBackupName('notes-backup-2026-11-08.json'));
   for (const bad of ['notes-backup-2026-11-08.json.bak', '../notes-backup-2026-11-08.json', 'x', 5]) assert.equal(isBackupName(bad), false);
   assert.equal(dowOf('2026-11-08'), 0); assert.equal(dowOf('2026-11-10'), 2);
+});
+
+// ---------- form checks ----------
+const TODAY = '2026-10-25';
+const TAGS = ['sleep', 'work', 'dog walks'];
+const own40 = Array.from({ length: 40 }, (_, i) => 'own ' + i);
+// every case: [kind, value, ctx, expected message or null]; the copy in public/app.js must answer the same
+const FIELD_CASES = [
+  ['entryText', '', {}, 'Write something to save.'],
+  ['entryText', '  \n ', {}, 'Write something to save.'],
+  ['entryText', undefined, {}, 'Write something to save.'],
+  ['entryText', 'T'.repeat(20000), {}, null],
+  ['entryText', 'T'.repeat(20001), {}, 'Use 20,000 characters or fewer.'],
+  ['entryDay', '', { today: TODAY }, null],
+  ['entryDay', TODAY, { today: TODAY }, null],
+  ['entryDay', '2026-10-01', { today: TODAY }, null],
+  ['entryDay', '2026-10-26', { today: TODAY }, 'Pick today or an earlier day.'],
+  ['entryDay', '2026-02-30', { today: TODAY }, 'Pick today or an earlier day.'],
+  ['entryDay', 'tomorrow', { today: TODAY }, 'Pick today or an earlier day.'],
+  ['sessionDate', '', {}, 'Pick a date for the session.'],
+  ['sessionDate', undefined, {}, 'Pick a date for the session.'],
+  ['sessionDate', '2026-02-30', {}, 'Pick a date for the session.'],
+  ['sessionDate', '2026-10-25', {}, null],
+  ['sessionDate', '2027-01-06', {}, null],
+  ['answer', '', { max: 1000 }, 'Write an answer first.'],
+  ['answer', '   ', { max: 4000 }, 'Write an answer first.'],
+  ['answer', 'a'.repeat(1000), { max: 1000 }, null],
+  ['answer', 'a'.repeat(1001), { max: 1000 }, 'Use 1,000 characters or fewer.'],
+  ['answer', 'a'.repeat(4000), { max: 4000 }, null],
+  ['answer', 'a'.repeat(4001), { max: 4000 }, 'Use 4,000 characters or fewer.'],
+  ['itemText', '', { item: 'takeaway' }, 'Write a takeaway to add.'],
+  ['itemText', '  ', { item: 'homework' }, 'Write the homework or goal to add.'],
+  ['itemText', '', {}, 'Write something first.'],
+  ['itemText', 'a'.repeat(1000), { item: 'homework' }, null],
+  ['itemText', 'a'.repeat(1001), { item: 'homework' }, 'Use 1,000 characters or fewer.'],
+  ['therapist', '', {}, null],
+  ['therapist', 'a'.repeat(80), {}, null],
+  ['therapist', 'a'.repeat(81), {}, 'Use 80 letters or fewer.'],
+  ['tag', '', { existing: TAGS }, 'Enter a tag name.'],
+  ['tag', '   ', { existing: TAGS }, 'Enter a tag name.'],
+  ['tag', '-x', { existing: TAGS }, 'Use letters, numbers, spaces or hyphens, up to 24.'],
+  ['tag', 'a'.repeat(25), { existing: TAGS }, 'Use letters, numbers, spaces or hyphens, up to 24.'],
+  ['tag', 'a'.repeat(24), { existing: TAGS }, null],
+  ['tag', 'a_b', { existing: TAGS }, 'Use letters, numbers, spaces or hyphens, up to 24.'],
+  ['tag', 'Sleep', { existing: TAGS }, 'You already have that tag.'],
+  ['tag', ' Dog   Walks ', { existing: TAGS }, 'You already have that tag.'],
+  ['tag', 'Dog Park', { existing: TAGS, ownCount: 39 }, null],
+  ['tag', 'Dog Park', { existing: [...TAGS, ...own40], ownCount: 40 }, 'You can have up to 40 tags of your own.'],
+];
+test('checkField: each kind says what is wrong in plain words, or nothing', () => {
+  for (const [kind, value, ctx, want] of FIELD_CASES) assert.equal(checkField(kind, value, ctx), want, `${kind} ${String(value).slice(0, 30)}`);
+  assert.equal(checkField('nothing', 'x'), null);
+});
+test('the copy of the rules in public/app.js answers every case the same as src/logic.js', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const m = app.match(/\/\/ FORM RULES START\n([\s\S]*?)\/\/ FORM RULES END/);
+  assert.ok(m, 'public/app.js has the FORM RULES START / END markers');
+  const copy = new Function(`${m[1]}\nreturn checkField;`)();
+  for (const [kind, value, ctx, want] of FIELD_CASES) assert.equal(copy(kind, value, ctx), want, `app.js: ${kind} ${String(value).slice(0, 30)}`);
+  for (const [kind, value, ctx] of [['entryText', 5, {}], ['tag', null, {}], ['x', 'y', {}], ['entryDay', '2100-12-31', { today: '2100-12-31' }], ['entryDay', '2101-01-01', {}], ['sessionDate', '1999-12-31', {}]]) assert.equal(copy(kind, value, ctx), checkField(kind, value, ctx), `app.js: ${kind} ${value}`);
 });

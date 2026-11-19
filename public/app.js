@@ -22,6 +22,74 @@ const MOOD = ['', 'Rough', 'Low', 'Okay', 'Good', 'Great'];
 const MOOD_TAGS = ['sleep', 'work', 'family', 'relationship', 'health', 'money', 'friends', 'exercise']; // same list as src/logic.js
 // the tags on offer: the built-in ones, the owner's own (Settings), and any others already on the entry in hand
 const allTags = (extra = []) => [...new Set([...MOOD_TAGS, ...((S && S.settings.tags) || []), ...extra])];
+// FORM RULES START
+// The rules and messages for every "type something and press a button" group. A copy of checkField in src/logic.js
+// (the Worker uses that one); test/logic.test.mjs runs both on the same cases and fails if they differ.
+function checkField(kind, value, ctx = {}) {
+  const LIM = { note: 20000, item: 1000, therapist: 80 }, TAG_LEN = 24, CUSTOM_TAGS_MAX = 40;
+  const withCommas = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+  const tooLong = (max, unit = 'characters') => `Use ${withCommas(max)} ${unit} or fewer.`;
+  const validDay = (d) => {
+    if (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+    const t = Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10));
+    return new Date(t).toISOString().slice(0, 10) === d && d >= '2000-01-01' && d <= '2100-12-31';
+  };
+  const cleanTag = (t) => { const x = t.toLowerCase().replace(/\s+/g, ' ').trim(); return x.length <= TAG_LEN && /^[\p{L}\p{N}][\p{L}\p{N} -]*$/u.test(x) ? x : null; };
+  const v = typeof value === 'string' ? value : '';
+  switch (kind) {
+    case 'entryText': return !v.trim() ? 'Write something to save.' : v.length > LIM.note ? tooLong(LIM.note) : null;
+    case 'entryDay': return !v ? null : !validDay(v) || (ctx.today && v > ctx.today) ? 'Pick today or an earlier day.' : null;
+    case 'sessionDate': return validDay(v) ? null : 'Pick a date for the session.';
+    case 'answer': return !v.trim() ? 'Write an answer first.' : v.length > ctx.max ? tooLong(ctx.max) : null;
+    case 'itemText': return !v.trim() ? (ctx.item === 'takeaway' ? 'Write a takeaway to add.' : ctx.item === 'homework' ? 'Write the homework or goal to add.' : 'Write something first.') : v.length > LIM.item ? tooLong(LIM.item) : null;
+    case 'therapist': return v.length > LIM.therapist ? tooLong(LIM.therapist, 'letters') : null;
+    case 'tag': {
+      const t = v.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (!t) return 'Enter a tag name.';
+      if (cleanTag(t) == null) return 'Use letters, numbers, spaces or hyphens, up to 24.';
+      if ((ctx.existing || []).includes(t)) return 'You already have that tag.';
+      return (ctx.ownCount || 0) >= CUSTOM_TAGS_MAX ? `You can have up to ${CUSTOM_TAGS_MAX} tags of your own.` : null;
+    }
+    default: return null;
+  }
+}
+// FORM RULES END
+
+// Where a problem shows. A field's message sits right under it (role=alert, so it is read out) and the field is marked
+// invalid and points at it; both go on the next edit. What the server refused goes in one line next to the button.
+function clearFieldError(input) {
+  const m = input.id && document.getElementById(input.id + '-err'); if (m) m.remove();
+  input.removeAttribute('aria-invalid'); input.removeAttribute('aria-describedby'); input.classList.remove('invalid');
+}
+function setFieldError(input, msg) {
+  clearFieldError(input);
+  const m = document.createElement('p'); m.className = 'field-err'; m.id = input.id + '-err'; m.setAttribute('role', 'alert'); m.textContent = msg;
+  (input.closest('.add-row') || input.closest('label.field') || input).after(m);
+  input.setAttribute('aria-invalid', 'true'); input.setAttribute('aria-describedby', m.id); input.classList.add('invalid');
+  const gone = () => clearFieldError(input);
+  input.addEventListener('input', gone, { once: true }); input.addEventListener('change', gone, { once: true });
+}
+function clearFormError(group) { $$('.form-err', group).forEach((m) => m.remove()); }
+function clearErrors(group) { clearFormError(group); $$('[aria-invalid]', group).forEach(clearFieldError); }
+function setFormError(group, after, msg) {
+  clearFormError(group);
+  const m = document.createElement('p'); m.className = 'form-err'; m.setAttribute('role', 'alert'); m.textContent = msg;
+  after.after(m);
+  const gone = () => { m.remove(); group.removeEventListener('input', gone); group.removeEventListener('change', gone); };
+  group.addEventListener('input', gone); group.addEventListener('change', gone);
+}
+// The checks of one group, in page order: [input, message-or-null]. Shows each problem and moves to the first; true if all are fine.
+function showProblems(group, checks) {
+  clearErrors(group);
+  const bad = checks.filter(([, msg]) => msg);
+  bad.forEach(([el, msg]) => { setFieldError(el, msg); const more = el.closest('details'); if (more) more.open = true; }); // a folded section with a problem opens
+  if (!bad.length) return true;
+  const first = bad[0][0];
+  first.focus(); first.scrollIntoView({ block: 'center' });
+  return false;
+}
+// A refusal from the server (or no network): its own words, next to the button. Signed out has its own screen.
+const refused = (e, group, after) => { if (e.message !== 'signed out') setFormError(group, after, e.message); };
 const monthCache = new Map();  // 'YYYY-MM' -> entries of an older month, fetched when it is opened; emptied on every load
 const topicText = (n) => (n.passage && n.passage.trim()) || n.text; // what a flagged entry brings to the session
 const aiMarks = () => !!(S && S.features && S.features.mcp && S.settings.ai_connect && S.settings.ai_scope === 'marked'); // "AI may read this" is on offer
@@ -80,7 +148,7 @@ function autosaver(fn, statusEl, delay = 900) {
     chain = chain.then(() => fn(v)).then((r) => { if (pending === null) status(typeof r === 'string' ? r : 'Saved'); }).catch((e) => {
       // signed out: keep the text queued; it is saved by the load() that follows signing back in
       if (e.message === 'signed out') { if (pending === null) { pending = v; savers.add(api_); } $('#loginMsg').textContent = UNSAVED; return; }
-      status('Not saved'); toast(e.message);
+      status('Not saved'); if (!api_.quiet) toast(e.message); // quiet: a button press shows the refusal next to the form instead
     });
     const c = chain; inflight.add(c); c.finally(() => inflight.delete(c));
     return chain;
@@ -412,16 +480,21 @@ function resetComposer() {
   $$('#composeTags input').forEach((c) => { c.checked = false; }); $('#composeDay').value = ''; $('#composeMore').open = false;
   dropDraft();
 }
+let composeErr = null; // why the last composer save failed, for the Save entry button to show
 const composeSaver = autosaver(async (text) => {
+  try { await composeSave(text); } catch (e) { composeErr = e; throw e; }
+}, $('#composeStatus'), 1200);
+async function composeSave(text) {
   text = text.trim();
   if (!text) { if (composeId != null) { await api('/api/notes/' + composeId, { method: 'DELETE', body: { discard: true } }); composeId = null; } return; }
+  if (checkField('entryDay', $('#composeDay').value, { today: S && S.today })) return 'Not saved: pick today or an earlier day'; // the server would refuse it; the Save entry button explains
   const flags = { ...composeFlags };
   if (composeId == null) {
     const r = await api('/api/notes', { method: 'POST', body: { text, starred: $('#composeStar').checked, private: $('#composePrivate').checked, mood: composeMood, tags: composeTagList(), ...($('#composeDay').value ? { day: $('#composeDay').value } : {}) } });
     composeId = r.id; keepDraft();
   } else await api('/api/notes/' + composeId, { method: 'PUT', body: { text, ...flags } });
   for (const k of Object.keys(flags)) if (composeFlags[k] === flags[k]) delete composeFlags[k];
-}, $('#composeStatus'), 1200);
+}
 $('#compose').addEventListener('input', () => { composeSaver.push($('#compose').value); keepDraft(); });
 const composeChanged = (key, value) => {
   composeFlags[key] = value; keepDraft();
@@ -432,20 +505,23 @@ $$('[data-cmood]').forEach((b) => b.addEventListener('click', () => { composeMoo
 $('#composeTags').addEventListener('change', () => composeChanged('tags', composeTagList()));
 $('#composeDay').addEventListener('change', () => { if ($('#composeDay').value || composeId != null) composeChanged('day', $('#composeDay').value || (S ? S.today : undefined)); });
 $('#composeAdd').addEventListener('click', async () => {
-  const text = $('#compose').value.trim();
-  if (!text) {
-    if (composeId != null) { composeSaver.push(''); await composeSaver.flush(); await load().catch(() => {}); } // drop the autosaved entry
-    $('#compose').focus(); toast('Write something first.'); return;
+  const card = $('.composer'), row = $('#composeAdd').closest('.row-sb');
+  const empty = checkField('entryText', $('#compose').value);
+  if (!showProblems(card, [[$('#compose'), empty], [$('#composeDay'), checkField('entryDay', $('#composeDay').value, { today: S && S.today })]])) {
+    if (empty && composeId != null) { composeSaver.push(''); composeSaver.quiet = true; await composeSaver.flush(); composeSaver.quiet = false; await load().catch(() => {}); } // drop the autosaved entry
+    return;
   }
   $('#composeAdd').disabled = true;
+  composeErr = null; composeSaver.quiet = true;
   try {
     composeSaver.push($('#compose').value); await composeSaver.flush();
+    if (composeErr) throw composeErr;
     if (composeId == null) throw new Error('Not saved. Please try again.');
     const day = $('#composeDay').value;
     resetComposer();
     toast(day && S && day !== S.today ? `Saved to ${fmtDay(day)}.` : 'Saved to your journal.');
     await load();
-  } catch (e) { if (e.message !== 'signed out') toast(e.message); } finally { $('#composeAdd').disabled = false; }
+  } catch (e) { refused(e, card, row); } finally { composeSaver.quiet = false; $('#composeAdd').disabled = false; }
 });
 
 // ---------- Sessions ----------
@@ -465,7 +541,7 @@ function renderSessions() {
       </div>
     </div>
     <h3 class="mt2">All sessions</h3>
-    <div class="card"><h3>New session</h3><div class="add-row"><input type="date" id="newDate" value="${S.today}" aria-label="Session date"><button class="btn primary" id="newSess">Create</button></div>
+    <div class="card"><div class="row-sb"><h3>New session</h3><span class="muted small">* Required</span></div><label class="field m0" for="newDate"><span>Session date <span aria-hidden="true">*</span></span></label><div class="add-row"><input type="date" id="newDate" value="${S.today}" aria-required="true"><button class="btn primary" id="newSess">Create</button></div>
       <p class="muted small">Make one for an upcoming appointment, or right after a session to write it up.</p></div>
     ${S.sessions.length ? S.sessions.map((s) => {
       const it = items(s.id), tk = it.filter((i) => i.kind === 'takeaway').length, hw = it.filter((i) => i.kind === 'homework'), open = hw.filter((i) => !i.done).length;
@@ -475,7 +551,10 @@ function renderSessions() {
   $('#sessPrep').addEventListener('click', openPrep);
   bindHw(el);
   $('#newSess').addEventListener('click', async () => {
-    try { const r = await api('/api/sessions', { method: 'POST', body: { date: $('#newDate').value } }); openSessionId = r.id; await load(); toast('Session created.'); } catch (e) { toast(e.message); }
+    const card = $('#newDate').closest('.card');
+    if (!showProblems(card, [[$('#newDate'), checkField('sessionDate', $('#newDate').value)]])) return;
+    const btn = $('#newSess'); btn.disabled = true; // a re-render replaces the button, so keep hold of this one
+    try { const r = await api('/api/sessions', { method: 'POST', body: { date: $('#newDate').value } }); openSessionId = r.id; await load(); toast('Session created.'); } catch (e) { refused(e, card, $('#newDate').closest('.add-row')); } finally { btn.disabled = false; }
   });
   $$('[data-sess]', el).forEach((b) => b.addEventListener('click', () => { openSessionId = +b.dataset.sess; renderSessions(); scrollTo(0, 0); }));
 }
@@ -486,8 +565,8 @@ function moodPair(sid) {
   return b == null && a == null ? '' : `mood ${b ?? '–'} → ${a ?? '–'}`;
 }
 function promptBlock(sid, phase) {
-  return PROMPTS[phase].map(([key, q]) => `<div class="prompt"><label for="pr-${phase}-${key}">${esc(q)}</label>
-    <textarea id="pr-${phase}-${key}" rows="2" maxlength="${phase === 'before' ? 4000 : 1000}" data-draft="${sid}:${phase}:${key}"></textarea>
+  return PROMPTS[phase].map(([key, q]) => `<div class="prompt"><label for="pr-${phase}-${key}">${esc(q)} <span aria-hidden="true">*</span></label>
+    <textarea id="pr-${phase}-${key}" rows="2" aria-required="true" maxlength="${phase === 'before' ? 4000 : 1000}" data-draft="${sid}:${phase}:${key}"></textarea>
     <div class="row">${phase === 'before'
       ? `<button class="btn sm" data-prompt="${key}" data-kind="topic">Add as topic</button>`
       : `<button class="btn sm" data-prompt="${key}" data-kind="takeaway">Add as takeaway</button><button class="btn sm" data-prompt="${key}" data-kind="homework">Add as homework</button>`}</div></div>`).join('');
@@ -523,7 +602,7 @@ function renderSession(el, s) {
       ${aiMarks() ? `<label class="check small"><input type="checkbox" id="sessAi" ${s.ai ? 'checked' : ''}> A connected AI may read this session (never anything kept private)</label>` : ''}</div>
 
     <div class="card" id="beforeCard"><h3>Before the session</h3>
-      <p class="muted small">How are you going in? Answer what helps, then tap once to turn an answer into a journal entry flagged for this session.</p>
+      <p class="muted small">How are you going in? Answer what helps, then tap once to turn an answer into a journal entry flagged for this session. * Required to add an answer.</p>
       <div class="sub">Mood going in</div>${moodButtons(phaseMood(s.id, 'before'), 'before', true)}
       ${promptBlock(s.id, 'before')}
       <label class="check small"><input type="checkbox" id="beforePrivate" data-draft="${s.id}:before:private"> Keep added topics private</label>
@@ -539,20 +618,20 @@ function renderSession(el, s) {
     </div>
 
     <div class="card" id="afterCard"><h3>After the session</h3>
-      <p class="muted small">How do you feel now? Tap once to turn an answer into a takeaway or homework below.</p>
+      <p class="muted small">How do you feel now? Tap once to turn an answer into a takeaway or homework below. * Required to add an answer.</p>
       <div class="sub">Mood coming out</div>${moodButtons(phaseMood(s.id, 'after'), 'after', true)}
       ${promptBlock(s.id, 'after')}
       <label class="check small"><input type="checkbox" id="afterPrivate" data-draft="${s.id}:after:private"> Keep added items private</label>
     </div>
 
-    <div class="card"><h3>Key takeaways</h3>
+    <div class="card"><div class="row-sb"><h3>Key takeaways</h3><span class="muted small">* Required</span></div>
       ${takeaways.length ? `<ul class="list" id="tkList">${takeaways.map(itemLi).join('')}</ul>` : '<p class="empty">None yet.</p>'}
-      <div class="add-row"><input type="text" id="tkNew" maxlength="1000" placeholder="Add a takeaway"><button class="btn" id="tkAdd">Add</button></div>
+      <label class="field m0" for="tkNew"><span>New takeaway <span aria-hidden="true">*</span></span></label><div class="add-row"><input type="text" id="tkNew" maxlength="1000" aria-required="true" placeholder="Add a takeaway"><button class="btn" id="tkAdd">Add</button></div>
     </div>
 
-    <div class="card"><h3>Homework and goals</h3><p class="muted small">Open homework stays on the Sessions page until you check it off.</p>
+    <div class="card"><div class="row-sb"><h3>Homework and goals</h3><span class="muted small">* Required</span></div><p class="muted small">Open homework stays on the Sessions page until you check it off.</p>
       ${homework.length ? `<ul class="list" id="hwList">${homework.map(itemLi).join('')}</ul>` : '<p class="empty">None yet.</p>'}
-      <div class="add-row"><input type="text" id="hwNew" maxlength="1000" placeholder="Add homework or a goal"><button class="btn" id="hwAdd">Add</button></div>
+      <label class="field m0" for="hwNew"><span>New homework or goal <span aria-hidden="true">*</span></span></label><div class="add-row"><input type="text" id="hwNew" maxlength="1000" aria-required="true" placeholder="Add homework or a goal"><button class="btn" id="hwAdd">Add</button></div>
     </div>
 
     <div class="card" id="summaryCard"><h3>Summary for Shelbi</h3>
@@ -584,8 +663,9 @@ function renderSession(el, s) {
   $('#discussed').addEventListener('blur', async () => { await disc.flush(); });
   $('#discPrivate').addEventListener('change', async (e) => { await disc.flush(); try { await putS({ discussed_private: e.target.checked }); await load(); } catch (err) { e.target.checked = !e.target.checked; toast(err.message); } }); // not saved: don't show it as private
   const addItem = async (kind, input) => {
-    const text = input.value.trim(); if (!text) { input.focus(); return; }
-    try { await api(`/api/sessions/${sid}/items`, { method: 'POST', body: { kind, text } }); await load(); const again = $(kind === 'homework' ? '#hwNew' : '#tkNew'); if (again) again.focus(); } catch (e) { toast(e.message); }
+    const card = input.closest('.card');
+    if (!showProblems(card, [[input, checkField('itemText', input.value, { item: kind })]])) return;
+    try { await api(`/api/sessions/${sid}/items`, { method: 'POST', body: { kind, text: input.value.trim() } }); await load(); const again = $(kind === 'homework' ? '#hwNew' : '#tkNew'); if (again) again.focus(); } catch (e) { refused(e, card, input.closest('.add-row')); }
   };
   for (const [k, inp, btn] of [['takeaway', '#tkNew', '#tkAdd'], ['homework', '#hwNew', '#hwAdd']]) {
     $(btn).addEventListener('click', () => addItem(k, $(inp)));
@@ -598,7 +678,8 @@ function renderSession(el, s) {
   }));
   $$('[data-prompt]', el).forEach((b) => b.addEventListener('click', async () => {
     const box = b.closest('.prompt').querySelector('textarea'), text = box.value.trim(), kind = b.dataset.kind;
-    if (!text) { box.focus(); toast('Write an answer first.'); return; }
+    const group = b.closest('.prompt');
+    if (!showProblems(group, [[box, checkField('answer', box.value, { max: kind === 'topic' ? 4000 : 1000 })]])) return;
     b.disabled = true;
     try {
       if (kind === 'topic') await api('/api/notes', { method: 'POST', body: { text, starred: true, private: $('#beforePrivate').checked } });
@@ -606,7 +687,7 @@ function renderSession(el, s) {
       drafts.delete(box.dataset.draft);
       toast(kind === 'topic' ? 'Added to your journal, flagged for this session.' : kind === 'takeaway' ? 'Added as a takeaway.' : 'Added as homework. It stays on the Sessions page until done.');
       await load();
-    } catch (e) { b.disabled = false; if (e.message !== 'signed out') toast(e.message); }
+    } catch (e) { b.disabled = false; refused(e, group, b.closest('.row')); }
   }));
   $$('[data-item]', el).forEach((li) => {
     const id = +li.dataset.item, it = S.items.find((x) => x.id === id);
@@ -784,7 +865,7 @@ function renderSettings() {
   $('#tab-settings').innerHTML = `<div class="narrow">
     <h2>Settings</h2>
     <div class="card"><h3>Therapist</h3><p class="muted small">Optional. Shown on the prep sheet and your sessions. Never sent to the AI.</p>
-      <div class="add-row"><input type="text" id="therapist" maxlength="80" value="${esc(S.settings.therapist)}" placeholder="Name" aria-label="Therapist name"><button class="btn" id="saveTherapist">Save</button></div></div>
+      <label class="field m0" for="therapist"><span>Name</span></label><div class="add-row"><input type="text" id="therapist" maxlength="80" value="${esc(S.settings.therapist)}" placeholder="Name"><button class="btn" id="saveTherapist">Save</button></div></div>
     <div class="card"><h3>Sessions</h3><p class="muted small">Repeat adds your next session for you, counting from your latest session's date. Delete one to skip that week.</p>
       <div class="seg" role="radiogroup" aria-label="Sessions repeat">${[[0, 'Off'], [7, 'Weekly'], [14, 'Every 2 weeks']].map(([v, l]) => `<label><input type="radio" name="repeat" value="${v}" ${S.settings.repeat_every === v ? 'checked' : ''}>${l}</label>`).join('')}</div></div>
     <div class="card"><h3>Appearance</h3>
@@ -803,7 +884,7 @@ function renderSettings() {
       <div class="row"><button class="btn" id="testRemind">Send a test email</button></div></div>` : ''}
     <div class="card"><h3>Tags</h3><p class="muted small">Your own tags, next to the built-in ones (${MOOD_TAGS.map(cap).join(', ')}). Removing one here doesn't take it off entries that have it.</p>
       <div class="tags" id="myTags">${S.settings.tags.map((t) => `<span class="pill sm">${esc(cap(t))} <button class="x" data-untag="${esc(t)}" aria-label="Remove ${esc(t)}">×</button></span>`).join('') || '<span class="muted small">None yet.</span>'}</div>
-      <div class="add-row"><input type="text" id="tagNew" maxlength="24" placeholder="A person, place or project" aria-label="New tag"><button class="btn" id="tagAdd">Add</button></div></div>
+      <div class="row-sb"><label for="tagNew" class="small"><b>New tag <span aria-hidden="true">*</span></b></label><span class="muted small">* Required</span></div><div class="add-row"><input type="text" id="tagNew" maxlength="24" aria-required="true" placeholder="A person, place or project"><button class="btn" id="tagAdd">Add</button></div></div>
     <div class="card"><h3>Recently deleted</h3><p class="muted small">A deleted entry is kept for 30 days, then removed for good.</p>
       <div class="row"><button class="btn" id="showTrash">Show</button></div><div id="trashList" hidden></div></div>
     <div class="card"><h3>This device</h3>
@@ -819,7 +900,11 @@ function renderSettings() {
       <div class="row"><button class="btn" id="showAiLog">What it did</button></div><div id="aiLog" hidden></div></div>` : ''}
     <div class="card"><h3>Privacy</h3><p class="muted small">Only the email addresses allowed in Cloudflare Access can sign in. Your journal is stored in your own Cloudflare database (not end-to-end encrypted). No ads, trackers or analytics. The only time any text leaves the database is when you tap "Draft summary", which sends that session's non-private notes to Cloudflare's AI. Moods and insights are never sent to that AI; insights are simple counts worked out from your own data. The app never sends anything to anyone else${S.features && S.features.mcp ? ', unless you turn on the AI connection above' : ''}. Search asks your own server; it sends nothing anywhere else.</p></div>
   </div>`;
-  $('#saveTherapist').addEventListener('click', async () => { try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { toast(e.message); } });
+  $('#saveTherapist').addEventListener('click', async () => {
+    const card = $('#therapist').closest('.card');
+    if (!showProblems(card, [[$('#therapist'), checkField('therapist', $('#therapist').value)]])) return;
+    try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { refused(e, card, $('#therapist').closest('.add-row')); }
+  });
   $$('input[name=theme]').forEach((r) => r.addEventListener('change', () => {
     try { if (r.value === 'auto') localStorage.removeItem('notes-theme'); else localStorage.setItem('notes-theme', r.value); } catch {}
     if (r.value === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = r.value;
@@ -863,7 +948,15 @@ function renderSettings() {
   }
   // tags of your own
   const saveTags = async (tags) => { if (await setting(null, { tags })) render(); };
-  const addTag = () => { const t = $('#tagNew').value.toLowerCase().replace(/\s+/g, ' ').trim(); if (!t) { $('#tagNew').focus(); return; } if (allTags().includes(t)) { toast('You already have that tag.'); return; } saveTags([...S.settings.tags, t]); };
+  const addTag = async () => {
+    const card = $('#tagNew').closest('.card'), row = $('#tagNew').closest('.add-row');
+    if (!showProblems(card, [[$('#tagNew'), checkField('tag', $('#tagNew').value, { existing: allTags(), ownCount: S.settings.tags.length })]])) return;
+    const t = $('#tagNew').value.toLowerCase().replace(/\s+/g, ' ').trim();
+    const btn = $('#tagAdd'); btn.disabled = true;
+    try { Object.assign(S.settings, await api('/api/settings', { method: 'PUT', body: { tags: [...S.settings.tags, t] } })); delete S.settings.ok; render(); }
+    catch (e) { if (e.status === 400) setFieldError($('#tagNew'), e.message); else refused(e, card, row); } // the server names this field only for tag rules
+    finally { btn.disabled = false; }
+  };
   $('#tagAdd').addEventListener('click', addTag);
   $('#tagNew').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addTag(); } });
   $$('[data-untag]').forEach((b) => b.addEventListener('click', () => saveTags(S.settings.tags.filter((t) => t !== b.dataset.untag))));
