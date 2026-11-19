@@ -153,6 +153,33 @@ export function cleanTag(t) {
   const x = t.toLowerCase().replace(/\s+/g, ' ').trim();
   return x.length <= TAG_LEN && /^[\p{L}\p{N}][\p{L}\p{N} -]*$/u.test(x) ? x : null;
 }
+// ---------- form checks (one set of rules and messages, used by the Worker and, as a marked copy, by public/app.js) ----------
+const withCommas = (n) => String(n).replace(/\B(?=(\d{3})+$)/g, ',');
+const tooLong = (max, unit = 'characters') => `Use ${withCommas(max)} ${unit} or fewer.`;
+/**
+ * The problem with a value in plain words, or null when it is fine. `ctx` carries what a rule needs, never the clock:
+ * `today` (entryDay), `max` (answer), `item` ('takeaway' or 'homework', itemText), `existing` (every tag already there)
+ * and `ownCount` (how many tags of their own the owner has, tag). An empty entryDay is fine (it means today).
+ */
+export function checkField(kind, value, ctx = {}) {
+  const v = typeof value === 'string' ? value : '';
+  switch (kind) {
+    case 'entryText': return !v.trim() ? 'Write something to save.' : v.length > LIM.note ? tooLong(LIM.note) : null;
+    case 'entryDay': return !v ? null : !validDay(v) || (ctx.today && v > ctx.today) ? 'Pick today or an earlier day.' : null;
+    case 'sessionDate': return validDay(v) ? null : 'Pick a date for the session.';
+    case 'answer': return !v.trim() ? 'Write an answer first.' : v.length > ctx.max ? tooLong(ctx.max) : null;
+    case 'itemText': return !v.trim() ? (ctx.item === 'takeaway' ? 'Write a takeaway to add.' : ctx.item === 'homework' ? 'Write the homework or goal to add.' : 'Write something first.') : v.length > LIM.item ? tooLong(LIM.item) : null;
+    case 'therapist': return v.length > LIM.therapist ? tooLong(LIM.therapist, 'letters') : null;
+    case 'tag': {
+      const t = v.toLowerCase().replace(/\s+/g, ' ').trim();
+      if (!t) return 'Enter a tag name.';
+      if (cleanTag(t) == null) return 'Use letters, numbers, spaces or hyphens, up to 24.';
+      if ((ctx.existing || []).includes(t)) return 'You already have that tag.';
+      return (ctx.ownCount || 0) >= CUSTOM_TAGS_MAX ? `You can have up to ${CUSTOM_TAGS_MAX} tags of your own.` : null;
+    }
+    default: return null;
+  }
+}
 /** Usable tags only, each once, in A to Z order (the order the database gives them back in). */
 export const cleanTags = (v, max = TAGS_PER_ENTRY) => (Array.isArray(v) ? [...new Set(v.map(cleanTag).filter(Boolean))].slice(0, max).sort() : []);
 /** The owner's own tags from the `tags` setting (a JSON list), without the built-in ones. */

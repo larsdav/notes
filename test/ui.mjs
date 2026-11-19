@@ -60,11 +60,13 @@ let draftText = '';
   await p.fill('#compose', 'TEST Communication around chores: I go quiet when I feel criticized');
   await p.check('#composeStar');
   await p.click('#composeAdd');
+  await p.waitForFunction(() => document.querySelector('#compose').value === '' && !document.querySelector('#composeAdd').disabled); // saved and reset, so the next fill is not wiped by it
   await p.waitForSelector('#todayList [data-note]');
   for (const [txt, priv] of [['TEST Sleep schedule has been off', false], ['TEST Private thing just for me', true]]) {
     await p.fill('#compose', txt);
     if (priv) await p.check('#composePrivate');
     await p.click('#composeAdd');
+    await p.waitForFunction(() => document.querySelector('#compose').value === '' && !document.querySelector('#composeAdd').disabled);
     await p.waitForFunction((t) => [...document.querySelectorAll('#todayList .txt')].some((e) => e.textContent === t), txt);
   }
   // autosave: type and wait without pressing Add
@@ -347,7 +349,7 @@ let draftText = '';
   await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });
   await p.fill('#compose', '');
   await p.click('#composeAdd');
-  await p.waitForFunction(() => /Write something first/.test(document.querySelector('#toast').textContent));
+  await p.waitForFunction(() => /Write something to save\./.test((document.querySelector('#compose-err') || {}).textContent || ''));
   ok(!(await state()).notes.some((n) => n.text === 'TEST will be erased'), 'features: clearing the composer deletes its autosaved note');
 
   // delete with undo
@@ -686,6 +688,209 @@ let draftText = '';
     return a.notes.length + a.sessions.length + a.items.length + a.moods.length + Object.keys(a.days).length + (await (await fetch('/api/trash')).json()).items.length;
   });
   ok(left === 0, 'features: TEST data deleted', left);
+  await ctx.close();
+}
+// ================= forms: required marks, problems under the field, refusals next to the button (phone) =================
+{
+  const { ctx, p, errors, external } = await open(390, 844);
+  await signIn(p);
+  const writes = []; // every write the page sends, so "nothing was sent" can be checked
+  p.on('request', (r) => { if (r.method() !== 'GET' && /\/api\//.test(r.url())) writes.push(`${r.method()} ${new URL(r.url()).pathname}`); });
+  const sent = (re) => writes.filter((w) => re.test(w)).length;
+  const toastHidden = () => p.evaluate(() => document.querySelector('#toast').hidden);
+  const attr = (sel, a) => p.getAttribute(sel, a);
+  const focused = () => p.evaluate(() => document.activeElement && document.activeElement.id);
+  const msg = (id) => p.evaluate((id) => { const m = document.getElementById(id); return m ? m.textContent : null; }, id);
+  const clean = (sel) => p.evaluate((sel) => { const e = document.querySelector(sel); return !e.hasAttribute('aria-invalid') && !e.hasAttribute('aria-describedby') && !e.classList.contains('invalid'); }, sel);
+  const outline = (sel) => p.evaluate((sel) => { const c = getComputedStyle(document.querySelector(sel)); return c.outlineStyle + ' ' + c.outlineColor + ' | ' + getComputedStyle(document.documentElement).getPropertyValue('--danger'); }, sel);
+  const sameColour = async (sel) => p.evaluate((sel) => { const probe = document.createElement('i'); probe.style.color = getComputedStyle(document.documentElement).getPropertyValue('--danger'); document.body.append(probe); const want = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(document.querySelector(sel)).outlineColor === want; }, sel);
+  const tomorrow = await p.evaluate(() => { const d = new Date(Date.now() + 2 * 864e5); return d.toISOString().slice(0, 10); }); // two days ahead is in the future in Chicago whatever the hour
+  const hideToast = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  const lowErrors = () => { for (let i = errors.length; i--;) if (/429|ERR_FAILED|ERR_INTERNET_DISCONNECTED|net::/.test(errors[i])) errors.splice(i, 1); }; // failures this block causes on purpose
+
+  // ---- required is visible before anything is pressed
+  ok(/^Entry\s*\*$/.test((await p.textContent('label[for=compose]')).trim()) && await p.isVisible('label[for=compose]') && await attr('#compose', 'aria-required') === 'true', 'forms: the composer shows "Entry *", tied to the box, and the box is aria-required');
+  ok((await p.locator('.composer >> text="* Required"').count()) === 1, 'forms: "* Required" appears once in the composer');
+  ok(!(await p.getAttribute('#composeDay', 'aria-required')) && !/\*/.test(await p.textContent('#composeMore')), 'forms: the optional date has no mark');
+
+  // ---- empty and spaces-only Save entry
+  for (const [label, text] of [['empty', ''], ['spaces only', '   \n  ']]) {
+    await p.fill('#compose', text);
+    await p.click('#composeAdd');
+    await p.waitForSelector('#compose-err');
+    ok(await msg('compose-err') === 'Write something to save.' && await attr('#compose-err', 'role') === 'alert', `forms: ${label}: the message sits under the box and is an alert`);
+    ok(await attr('#compose', 'aria-invalid') === 'true' && await attr('#compose', 'aria-describedby') === 'compose-err' && await focused() === 'compose', `forms: ${label}: aria-invalid, aria-describedby and focus are on the box`);
+    ok(await sameColour('#compose') && /solid/.test(await outline('#compose')), `forms: ${label}: the box has an outline in --danger`, await outline('#compose'));
+    ok(await toastHidden(), `forms: ${label}: no toast`);
+  }
+  await p.waitForTimeout(1500);
+  ok(sent(/\/api\/notes/) === 0, 'forms: no request to /api/notes after empty and spaces-only saves', writes.join());
+  await p.keyboard.type('T');
+  ok(await msg('compose-err') === null && await clean('#compose'), 'forms: typing one character clears the message, outline, aria-invalid and aria-describedby');
+
+  // ---- a future date: nothing is sent, the folded section opens, the date field has focus
+  await p.fill('#compose', 'TEST future date');
+  await p.click('#composeMore summary'); await p.fill('#composeDay', tomorrow); await p.click('#composeMore summary'); // set it, then fold the section again
+  ok(!(await p.$eval('#composeMore', (e) => e.open)), 'forms: the date section is folded when Save is pressed');
+  await p.click('#composeAdd');
+  await p.waitForSelector('#composeDay-err');
+  ok(await p.$eval('#composeMore', (e) => e.open) && await msg('composeDay-err') === 'Pick today or an earlier day.' && await focused() === 'composeDay' && await attr('#composeDay', 'aria-invalid') === 'true' && await attr('#composeDay', 'aria-describedby') === 'composeDay-err' && await msg('compose-err') === null, 'forms: a future date opens the folded section, shows its message and takes focus');
+  await p.waitForTimeout(1600);
+  ok(sent(/\/api\/notes/) === 0 && (await p.inputValue('#compose')) === 'TEST future date', 'forms: nothing was sent for a future date (the autosave waits too) and the typed text is still there', writes.join());
+  await p.fill('#composeDay', '');
+  ok(await msg('composeDay-err') === null && await clean('#composeDay'), 'forms: fixing the date clears its message');
+
+  // ---- two problems at once: both show, focus goes to the text
+  await p.fill('#compose', '');
+  await p.fill('#composeDay', tomorrow);
+  await p.click('#composeMore summary'); // fold it again
+  await p.click('#composeAdd');
+  await p.waitForSelector('#composeDay-err');
+  ok(await msg('compose-err') === 'Write something to save.' && await msg('composeDay-err') === 'Pick today or an earlier day.' && await focused() === 'compose', 'forms: two problems show both messages and focus the text only');
+  ok(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'forms: no sideways scroll at 390px with errors showing');
+  await p.fill('#composeDay', '');
+
+  // ---- the server refuses: its words next to the button, no toast, text kept, button enabled
+  await p.fill('#compose', 'TEST kept after a refusal');
+  for (const [label, status, body, want] of [['400', 400, { error: 'TEST the server says no.' }, 'TEST the server says no.'], ['429', 429, { error: 'TEST slow down a little.' }, 'TEST slow down a little.']]) {
+    await p.route('**/api/notes', (r) => (r.request().method() === 'POST' ? r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) }) : r.continue()));
+    await p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+    await p.click('#composeAdd');
+    await p.waitForSelector('.composer .form-err');
+    ok(await p.textContent('.composer .form-err') === want && await attr('.composer .form-err', 'role') === 'alert' && await toastHidden(), `forms: a ${label} answer shows its error text in a role=alert line, no toast`);
+    ok((await p.inputValue('#compose')) === 'TEST kept after a refusal' && await p.isEnabled('#composeAdd'), `forms: ${label}: the text is still there and the button works again`);
+    await p.unroute('**/api/notes');
+  }
+  await p.route('**/api/notes', (r) => (r.request().method() === 'POST' ? r.abort('internetdisconnected') : r.continue()));
+  await p.click('#composeAdd');
+  await p.waitForFunction(() => /Couldn't reach the server/.test((document.querySelector('.composer .form-err') || {}).textContent || ''));
+  ok(await toastHidden() && await attr('.composer .form-err', 'role') === 'alert' && await p.isEnabled('#composeAdd'), 'forms: no network shows "Couldn\'t reach the server" in the alert line, no toast');
+  await p.unroute('**/api/notes');
+  await p.keyboard.press('End'); await p.focus('#compose'); await p.keyboard.type('!');
+  ok((await p.$('.composer .form-err')) === null, 'forms: editing the group clears the server line');
+  await p.route('**/api/notes', (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"TEST again"}' }) : r.continue()));
+  await p.click('#composeAdd'); await p.waitForSelector('.composer .form-err');
+  await p.unroute('**/api/notes');
+  await p.click('#composeAdd'); // pressing the button again clears the line (and saves)
+  await p.waitForFunction(() => /Saved to your journal/.test(document.querySelector('#toast').textContent), null, { timeout: 8000 });
+  ok((await p.$('.composer .form-err')) === null, 'forms: pressing the button again clears the server line');
+  lowErrors();
+
+  // ---- contrast of the error text on the card, light and dark
+  for (const scheme of ['light', 'dark']) {
+    await p.emulateMedia({ colorScheme: scheme });
+    const ratio = await p.evaluate(() => {
+      const probe = (v) => { const i = document.createElement('i'); i.style.color = v; document.body.append(i); const c = getComputedStyle(i).color.match(/\d+/g).map(Number); i.remove(); return c; };
+      const lum = ([r, g, b]) => { const f = (x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+      const cs = getComputedStyle(document.documentElement), a = lum(probe(cs.getPropertyValue('--danger'))), b = lum(probe(cs.getPropertyValue('--card')));
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    });
+    ok(ratio >= 4.5, `forms: error text on the card is at least 4.5:1 in ${scheme} mode`, ratio.toFixed(2));
+  }
+  await p.emulateMedia({ colorScheme: null });
+
+  // ---- Sessions: new session date
+  await tab(p, 'sessions');
+  ok(await attr('#newDate', 'aria-required') === 'true' && /\*/.test(await p.textContent('label[for=newDate]')) && (await p.locator('#tab-sessions >> text="* Required"').count()) === 1, 'forms: the session date is marked required, with "* Required" once on the card');
+  await p.fill('#newDate', ''); await hideToast();
+  const before = sent(/\/api\/sessions$/);
+  await p.click('#newSess');
+  await p.waitForSelector('#newDate-err');
+  ok(await msg('newDate-err') === 'Pick a date for the session.' && await focused() === 'newDate' && await attr('#newDate', 'aria-invalid') === 'true' && await attr('#newDate', 'aria-describedby') === 'newDate-err' && await sameColour('#newDate') && sent(/POST \/api\/sessions$/) === before && await toastHidden(), 'forms: an empty session date shows its message, outline and focus; nothing is sent');
+  await p.fill('#newDate', '2027-01-06');
+  ok(await msg('newDate-err') === null && await clean('#newDate'), 'forms: choosing a date clears the message');
+  await p.route('**/api/sessions', (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 400, contentType: 'application/json', body: '{"error":"TEST no session now."}' }) : r.continue()));
+  await hideToast(); await p.click('#newSess');
+  await p.waitForSelector('#tab-sessions .form-err');
+  ok(await p.textContent('#tab-sessions .form-err') === 'TEST no session now.' && await toastHidden() && await p.inputValue('#newDate') === '2027-01-06', 'forms: a refused new session shows the server text next to the button, no toast');
+  await p.unroute('**/api/sessions');
+  await p.click('#newSess');
+  await p.waitForSelector('#beforeCard');
+
+  // ---- Before and After prompts, takeaway and homework
+  for (const id of ['pr-before-weigh', 'pr-before-want', 'pr-before-avoid', 'pr-after-stuck', 'pr-after-try', 'pr-after-remember', 'tkNew', 'hwNew']) {
+    ok(await attr('#' + id, 'aria-required') === 'true' && /\*/.test(await p.textContent(`label[for=${id}]`)), `forms: #${id} is marked required before anything is pressed`);
+  }
+  ok(await p.isVisible('#beforeCard >> text=* Required') && await p.isVisible('#afterCard >> text=* Required'), 'forms: the Before and After cards say what "*" means');
+  const tryAdd = async (clickSel, field, want) => {
+    const n = sent(/POST \/api\/(notes|sessions\/\d+\/items)$/);
+    await p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+    await p.click(clickSel);
+    await p.waitForSelector(`#${field}-err`);
+    ok(await msg(field + '-err') === want && await attr('#' + field + '-err', 'role') === 'alert' && await attr('#' + field, 'aria-invalid') === 'true' && await attr('#' + field, 'aria-describedby') === field + '-err' && await focused() === field && await sameColour('#' + field) && sent(/POST \/api\/(notes|sessions\/\d+\/items)$/) === n && await toastHidden(), `forms: ${field}: "${want}" under the field, outline, focus, nothing sent`);
+    return n;
+  };
+  await tryAdd('#beforeCard [data-prompt=want][data-kind=topic]', 'pr-before-want', 'Write an answer first.');
+  ok(await msg('pr-before-weigh-err') === null && await msg('pr-before-avoid-err') === null, 'forms: the per-prompt button checks only its own prompt');
+  await p.fill('#pr-before-want', 'TEST');
+  ok(await msg('pr-before-want-err') === null && await clean('#pr-before-want'), 'forms: typing clears the prompt message');
+  await p.fill('#pr-before-want', '');
+  await tryAdd('#afterCard [data-prompt=stuck][data-kind=takeaway]', 'pr-after-stuck', 'Write an answer first.');
+  await tryAdd('#afterCard [data-prompt=try][data-kind=homework]', 'pr-after-try', 'Write an answer first.');
+  await tryAdd('#tkAdd', 'tkNew', 'Write a takeaway to add.');
+  await tryAdd('#hwAdd', 'hwNew', 'Write the homework or goal to add.');
+  await p.fill('#tkNew', '   '); await p.press('#tkNew', 'Enter');
+  await p.waitForSelector('#tkNew-err');
+  ok(await msg('tkNew-err') === 'Write a takeaway to add.' && await focused() === 'tkNew', 'forms: Enter in the takeaway box does the same as Add');
+  // a refused item: the server's words in the card, no toast
+  await p.route('**/api/sessions/*/items', (r) => (r.request().method() === 'POST' ? r.fulfill({ status: 429, contentType: 'application/json', body: '{"error":"TEST items are busy."}' }) : r.continue()));
+  await p.fill('#hwNew', 'TEST keep this');
+  await p.evaluate(() => { document.querySelector('#toast').hidden = true; });
+  await p.click('#hwAdd');
+  await p.waitForSelector('#hwNew ~ .form-err, .card:has(#hwNew) .form-err');
+  ok(await p.textContent('.card:has(#hwNew) .form-err') === 'TEST items are busy.' && await toastHidden() && await p.inputValue('#hwNew') === 'TEST keep this', 'forms: a refused homework item shows the server text in the card, text kept, no toast');
+  await p.unroute('**/api/sessions/*/items');
+  await p.fill('#hwNew', 'TEST homework to keep'); // editing clears the line
+  ok((await p.$('.card:has(#hwNew) .form-err')) === null, 'forms: the item error line clears on edit');
+  await p.fill('#pr-after-stuck', 'TEST a takeaway answer');
+  await p.click('#afterCard [data-prompt=stuck][data-kind=takeaway]');
+  await p.waitForFunction(() => document.querySelector('#pr-after-stuck').value === '');
+  ok(sent(/POST \/api\/sessions\/\d+\/items$/) >= 1, 'forms: a valid answer still saves');
+  ok(await p.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), 'forms: no sideways scroll on the session page at 390px');
+
+  // ---- Settings: therapist and tags
+  await tab(p, 'settings');
+  ok(!(await p.getAttribute('#therapist', 'aria-required')) && !/\*/.test(await p.textContent('label[for=therapist]')), 'forms: the optional therapist name has no mark');
+  ok(await attr('#tagNew', 'aria-required') === 'true' && /\*/.test(await p.textContent('label[for=tagNew]')), 'forms: the new tag box is marked required');
+  const tagCase = async (value, want, how = 'click') => {
+    await hideToast();
+    await p.fill('#tagNew', value);
+    if (how === 'click') await p.click('#tagAdd'); else await p.press('#tagNew', 'Enter');
+    await p.waitForSelector('#tagNew-err');
+    ok(await msg('tagNew-err') === want && await attr('#tagNew', 'aria-invalid') === 'true' && await focused() === 'tagNew' && await toastHidden(), `forms: tag "${value}" (${how}): "${want}"`);
+  };
+  const tagWrites = sent(/PUT \/api\/settings$/);
+  await tagCase('', 'Enter a tag name.');
+  await tagCase('a_b', 'Use letters, numbers, spaces or hyphens, up to 24.');
+  await tagCase('Sleep', 'You already have that tag.');
+  await tagCase('Sleep', 'You already have that tag.', 'enter');
+  ok(sent(/PUT \/api\/settings$/) === tagWrites, 'forms: no tag request was sent for those');
+  await p.fill('#tagNew', 'TEST forms tag'); await p.click('#tagAdd');
+  await p.waitForFunction(() => /Test forms tag/.test(document.querySelector('#myTags').textContent));
+  await tagCase('test forms tag', 'You already have that tag.');
+  await p.route('**/api/settings', (r) => (r.request().method() === 'PUT' ? r.fulfill({ status: 429, contentType: 'application/json', body: '{"error":"TEST settings busy."}' }) : r.continue()));
+  await hideToast(); await p.fill('#tagNew', 'TEST other tag'); await p.click('#tagAdd');
+  await p.waitForSelector('.card:has(#tagNew) .form-err');
+  ok(await p.textContent('.card:has(#tagNew) .form-err') === 'TEST settings busy.' && await toastHidden() && await p.inputValue('#tagNew') === 'TEST other tag', 'forms: a refused tag shows the server text next to the button');
+  await p.unroute('**/api/settings');
+  await p.fill('#therapist', 'TEST Dr. Forms'); await p.click('#saveTherapist');
+  await p.waitForFunction(() => /Saved\./.test(document.querySelector('#toast').textContent));
+  ok(true, 'forms: the therapist name still saves');
+  lowErrors();
+
+  ok(external.length === 0, 'forms: no third-party requests', external.join(' '));
+  ok(errors.length === 0, 'forms: no console errors', errors.join(' | '));
+  const left = await p.evaluate(async () => {
+    const H = { 'x-notes': '1', 'content-type': 'application/json' };
+    const st = await (await fetch('/api/state')).json();
+    for (const s of st.sessions) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
+    for (const n of st.notes) await fetch('/api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{"discard":true}' });
+    await fetch('/api/settings', { method: 'PUT', headers: H, body: JSON.stringify({ therapist: '', tags: [] }) });
+    await fetch('/api/trash', { method: 'DELETE', headers: H, body: '{}' });
+    const a = await (await fetch('/api/state')).json();
+    return a.notes.length + a.sessions.length + a.items.length + a.settings.tags.length + (a.settings.therapist ? 1 : 0);
+  });
+  ok(left === 0, 'forms: TEST data deleted', left);
   await ctx.close();
 }
 await browser.close();

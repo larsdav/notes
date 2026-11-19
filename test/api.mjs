@@ -107,11 +107,20 @@ if (phase === 'main') {
   ok(!prep.text.includes('okapi') && prep.data.hiddenPrivate === 1, 'prep sheet excludes the private note (and counts it)');
   const s1 = await req('/api/sessions', { method: 'POST', auth: c, body: { date: st0.data.today } });
   ok(s1.status === 201 && s1.data.date === st0.data.today, 'create a session for today');
-  ok((await req('/api/sessions', { method: 'POST', auth: c, body: { date: '2026-02-30' } })).data.date === st0.data.today, 'invalid date falls back to today');
+  // form refusals: nothing is saved and the answer says what to fix, in the words the app shows (checkField)
+  const refusal = async (label, path, body, msg) => { const r = await req(path, { method: 'POST', auth: c, body }); ok(r.status === 400 && r.data.error === msg, `refused: ${label}`, JSON.stringify([r.status, r.data])); };
+  const nSessions = (await req('/api/state', { auth: c })).data.sessions.length;
+  await refusal('an invalid session date', '/api/sessions', { date: '2026-02-30' }, 'Pick a date for the session.');
+  await refusal('a missing session date', '/api/sessions', {}, 'Pick a date for the session.');
+  ok((await req('/api/state', { auth: c })).data.sessions.length === nSessions, 'refused session dates create no session');
+  await refusal('an empty entry', '/api/notes', { text: '  ' }, 'Write something to save.');
+  await refusal('an entry for a future day', '/api/notes', { text: 'TEST future', day: new Date(Date.parse(st0.data.today + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10) }, 'Pick today or an earlier day.');
   // that second session (today) is deleted below
   const sid = s1.data.id;
   const hw = await req(`/api/sessions/${sid}/items`, { method: 'POST', auth: c, body: { kind: 'homework', text: 'TEST weekly check-in' } });
   const tk = await req(`/api/sessions/${sid}/items`, { method: 'POST', auth: c, body: { kind: 'takeaway', text: 'TEST pause first' } });
+  await refusal('an empty takeaway', `/api/sessions/${sid}/items`, { kind: 'takeaway', text: ' ' }, 'Write a takeaway to add.');
+  await refusal('an empty homework item', `/api/sessions/${sid}/items`, { kind: 'homework', text: '' }, 'Write the homework or goal to add.');
   ok(hw.status === 201 && tk.status === 201, 'add homework + takeaway');
   ok((await req(`/api/sessions/${sid}/items`, { method: 'POST', auth: c, body: { kind: 'bogus', text: 'x' } })).status === 400, 'bad item kind rejected');
   ok((await req(`/api/sessions/${sid}`, { method: 'PUT', auth: c, body: { discussed: 'TEST we talked' } })).data.session.discussed === 'TEST we talked', 'save "what we discussed"');
@@ -473,6 +482,8 @@ if (phase === 'journal') {
   const tg = await req('/api/settings', { method: 'PUT', auth: c, body: { tags: ['Dog Walks', 'sleep', 'mom', 'dog walks'] } });
   ok(tg.status === 200 && tg.data.tags.join() === 'dog walks,mom' && (await state()).settings.tags.join() === 'dog walks,mom', 'your own tags are saved tidy, without the built-in ones', JSON.stringify(tg.data));
   ok((await req('/api/settings', { method: 'PUT', auth: c, body: { tags: ['ok', '<script>'] } })).status === 400 && (await req('/api/settings', { method: 'PUT', auth: c, body: { tags: Array.from({ length: 41 }, (_, i) => 'tag ' + i) } })).status === 400 && (await req('/api/settings', { method: 'PUT', auth: c, body: { tags: 'mom' } })).status === 400, 'a bad tag, too many tags, or not a list is rejected');
+  const tagMsg = async (tags) => (await req('/api/settings', { method: 'PUT', auth: c, body: { tags } })).data.error;
+  ok(await tagMsg(['ok', '<script>']) === 'Use letters, numbers, spaces or hyphens, up to 24.' && await tagMsg(['a_b']) === 'Use letters, numbers, spaces or hyphens, up to 24.' && await tagMsg(['']) === 'Enter a tag name.' && await tagMsg(Array.from({ length: 41 }, (_, i) => 'tag ' + i)) === 'You can have up to 40 tags of your own.', 'refused tags say what to fix');
   ok((await state()).settings.tags.join() === 'dog walks,mom', 'and nothing changed');
   await req('/api/settings', { method: 'PUT', auth: c, body: { tags: [] } });
 

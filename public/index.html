@@ -48,8 +48,8 @@
     <section id="tab-today" class="tab">
       <div id="todayHead"></div>
       <div class="card composer">
-        <label for="compose" class="sr">Write an entry</label>
-        <textarea id="compose" rows="9" maxlength="20000" placeholder="What's on your mind? (tap the mic on your keyboard to dictate)"></textarea>
+        <div class="row-sb"><label for="compose" class="lbl">Entry <span aria-hidden="true">*</span></label><span class="muted small">* Required</span></div>
+        <textarea id="compose" rows="9" maxlength="20000" aria-required="true" placeholder="What's on your mind? (tap the mic on your keyboard to dictate)"></textarea>
         <div class="row-sb wrapline">
           <div class="toggles">
             <label class="pill"><input type="checkbox" id="composeStar"> <span>★ Bring to session</span></label>

@@ -23,6 +23,17 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
     session is today or tomorrow and you haven't logged your mood going in), **Earlier today**, and **On this day**
     (what you wrote a month ago, six months ago and in earlier years).
   - There is no check-in card, streak or "check in today" nudge. Nothing is pushed or sent.
+- **Forms say what is required and what is wrong.** A required field has a label ending in `*` (and `aria-required`) and
+  its group says "* Required": the entry, the new session's date, each Before and After answer, a takeaway, homework or
+  a new tag. Optional fields (the entry's date, the therapist's name) carry no mark. Pressing **Save entry**, **Create**,
+  **Add as topic / takeaway / homework**, **Add** or **Save** checks that group first: if something is wrong nothing is
+  sent, each problem field gets a plain-words message right under it (an alert, with `aria-invalid` and
+  `aria-describedby`) and an outline in the error colour, and focus goes to the first one (the folded "Mood, tags and
+  date" opens if the date is the problem). The message goes on the next edit. If the server refuses (or there is no
+  network) its own reason shows in an alert line next to the button, not a toast, and what you typed stays. Only
+  buttons are covered: autosaved boxes, a session's date, entry Edit and Restore keep their toasts and status for now.
+  The rules and messages are `checkField` in `src/logic.js`, which the Worker uses; `public/app.js` holds a marked copy
+  (`FORM RULES START` to `END`) and a unit test keeps the two identical.
 - **Journal:** a month calendar with a dot on every day you wrote, and that month's entries grouped by day. Arrows move
   between months; tapping a day shows just that day, with **Write for this day** to add a back-dated entry. Each entry
   shows its time, mood and tags, and has **☆ Session** (bring to session), **Private**, **Edit** (text, mood, tags and
@@ -34,7 +45,8 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   - The app is sent the last two months of entries (plus anything flagged for a session). An older month is fetched
     when you open it; the calendar dots are there for every month from the start.
 - **Sessions:** topics to bring (the entries you flagged), open homework, the prep sheet, and the sessions themselves,
-  one per date. Each session has:
+  one per date. **Create** needs a date (any day, past or future): `POST /api/sessions` with a missing or impossible
+  `date` answers 400 "Pick a date for the session." instead of quietly using today. Each session has:
   - **Before the session:** mood going in (1 to 5) and guided questions ("What's weighing on me this week?",
     "What do I want from this session?", "Anything I've been putting off bringing up?"). **Add as topic** turns an
     answer into a journal entry flagged for the session with one tap.

@@ -48,6 +48,12 @@ a { color: var(--accent); }
 input[type=text], input[type=password], input[type=date], input[type=search], textarea { font: inherit; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 12px; padding: .7rem .8rem; width: 100%; }
 textarea { resize: vertical; min-height: 3rem; line-height: 1.5; }
 input:focus-visible, textarea:focus-visible, .btn:focus-visible, .icon-btn:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.lbl { display: block; font-weight: 600; margin-bottom: .3rem; }
+/* a field the app refused (see showProblems in app.js): outline and message in the error colour, the message says it in words too */
+input.invalid, textarea.invalid { border-color: var(--danger); outline: 2px solid var(--danger); outline-offset: 0; }
+input.invalid:focus-visible, textarea.invalid:focus-visible { outline: 2px solid var(--danger); outline-offset: 2px; }
+.field-err, .form-err { color: var(--danger); margin: .35rem 0 0; font-size: .9375rem; }
+.composer textarea.invalid, .composer textarea.invalid:focus-visible { outline: 2px solid var(--danger); outline-offset: 4px; }
 .field { display: block; margin: .8rem 0; } .field > span { display: block; font-weight: 600; margin-bottom: .3rem; }
 .check { display: flex; gap: .6rem; align-items: center; margin: .6rem 0; cursor: pointer; }
 .check input, .pill input, .cb { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
