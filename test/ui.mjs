@@ -674,7 +674,7 @@ let draftText = '';
   await p.fill('#compose', 'TEST device draft owl');
   await p.check('#composeStar');
   ok(JSON.parse(await p.evaluate(() => localStorage.getItem('notes-draft'))).text === 'TEST device draft owl', 'more: with it on, the entry in the writing box is kept on the device');
-  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today // the app closes before the entry is finished
+  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the app closes before the entry is finished
   await p.waitForFunction(() => document.querySelector('#compose').value === 'TEST device draft owl');
   ok(await p.isChecked('#composeStar'), 'more: after reopening, what you were writing is back in the box, with its details');
   await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });
