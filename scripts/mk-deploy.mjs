@@ -6,6 +6,8 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 const root = new URL('..', import.meta.url).pathname;
 const DB = readFileSync(root + 'wrangler.toml', 'utf8').match(/database_id = "([0-9a-f-]{36})"/)[1];
+// Smart Placement, from wrangler.toml's [placement]: the API upload must send it too, or a deploy puts the Worker back on Default.
+const PLACEMENT = (readFileSync(root + 'wrangler.toml', 'utf8').match(/^\[placement\]\r?\nmode = "([a-z]+)"/m) || [])[1];
 const NAME = 'weekly-notes';
 const dir = '/tmp/wn-deploy'; mkdirSync(dir, { recursive: true, mode: 0o700 });
 const q = (sql) => `cloudflare.request({ method: 'POST', path: \`/accounts/\${accountId}/d1/database/${DB}/query\`, body: { sql: ${JSON.stringify(sql)} } })`;
@@ -15,6 +17,7 @@ if (cmd === 'schema') {
   const t = await ${q("SELECT name FROM sqlite_master WHERE type IN ('table','index') AND name NOT LIKE 'sqlite_%' ORDER BY name")};
   return { ok: r.success, objects: t.result[0].results.map((x) => x.name) }; }`);
 } else if (cmd === 'deploy') {
+  if (!PLACEMENT) throw new Error('wrangler.toml is missing [placement] mode');
   const script = readFileSync(root + 'dist/worker.js', 'utf8');
   const toml = readFileSync(root + 'wrangler.toml', 'utf8'); // the R2 bucket, the email binding and the cron are read from it, so the two stay in step
   const crons = [...toml.matchAll(/crons = \[([^\]]*)\]/g)].flatMap((m) => JSON.parse(`[${m[1]}]`)).map((cron) => ({ cron }));
@@ -23,7 +26,7 @@ if (cmd === 'schema') {
   const vars = ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_MCP_AUD', 'ACCESS_EMAILS', 'ACCESS_SERVICE_TOKENS', 'MAIL_FROM', 'APP_URL'].map((k) => [k, process.env[k] || tomlVars[k]]).filter(([, v]) => v).map(([name, text]) => ({ type: 'plain_text', name, text }));
   for (const k of ['ACCESS_TEAM_DOMAIN', 'ACCESS_AUD', 'ACCESS_EMAILS']) if (!vars.some((v) => v.name === k)) throw new Error(`missing ${k} in wrangler.toml [vars]`);
   console.log('access:', vars.map((v) => `${v.name}=${v.text.slice(0, 24)}`).join(' '));
-  const metadata = { main_module: 'worker.js', compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, { type: 'r2_bucket', name: 'BACKUPS', bucket_name: toml.match(/bucket_name = "([^"]+)"/)[1] }, { type: 'send_email', name: 'EMAIL', allowed_destination_addresses: JSON.parse(toml.match(/allowed_destination_addresses = (\[[^\]]*\])/)[1]) }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } } };
+  const metadata = { main_module: 'worker.js', placement: { mode: PLACEMENT }, compatibility_date: '2026-05-01', bindings: [{ type: 'd1', name: 'DB', id: DB }, { type: 'ai', name: 'AI' }, { type: 'r2_bucket', name: 'BACKUPS', bucket_name: toml.match(/bucket_name = "([^"]+)"/)[1] }, { type: 'send_email', name: 'EMAIL', allowed_destination_addresses: JSON.parse(toml.match(/allowed_destination_addresses = (\[[^\]]*\])/)[1]) }, ...vars], keep_bindings: vars.length ? ['secret_text'] : ['secret_text', 'plain_text'], observability: { enabled: true, head_sampling_rate: 1, logs: { enabled: true, invocation_logs: false } } };
   writeFileSync(`${dir}/deploy.js`, `async () => {
 const script = ${JSON.stringify(script)};
 const metadata = ${JSON.stringify(metadata)};

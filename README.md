@@ -288,7 +288,8 @@ Schema changes are additive (`CREATE TABLE/INDEX IF NOT EXISTS`), so `schema` is
 before a deploy; it never drops or rewrites data.
 
 `node scripts/mk-deploy.mjs schema|deploy|sql "..."` writes a script to `/tmp/wn-deploy/`. Run each script with the
-Cloudflare MCP `execute` tool on account `5d52800e9af3efd357985ee6297e1025`.
+Cloudflare MCP `execute` tool on account `5d52800e9af3efd357985ee6297e1025`. The deploy sends Smart Placement from
+`wrangler.toml` `[placement]`, as Workers Builds does, so either way of deploying keeps it.
 
 `deploy` sends the `ACCESS_*` variables from `wrangler.toml` `[vars]` (an environment variable of the same name
 overrides one) and keeps existing secrets.
