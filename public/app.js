@@ -208,6 +208,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- load + render ----------
 let loadSeq = 0;
+let startTabDone = false;    // the tab named in the address opens once, on the first load
 async function load() {
   await flushAll();
   const seq = ++loadSeq;
@@ -219,6 +220,7 @@ async function load() {
   document.body.className = 'in';
   $('#login').hidden = true; $('#app').hidden = false;
   render();
+  if (!startTabDone) { startTabDone = true; const t = tabFromHash(location.hash, TABS, 'today'); if (t !== 'today') go(t); }
   bringBackDraft();
 }
 function render() { renderToday(); renderJournal(); renderSessions(); renderInsights(); renderSettings(); }
@@ -228,8 +230,18 @@ const openHomework = () => S.items.filter((i) => i.kind === 'homework' && !i.don
 const topics = () => S.notes.filter((n) => n.starred && !n.covered_at).sort((a, b) => a.created_at - b.created_at);
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + 's'}`;
 
+// TAB FROM HASH START
+// A copy of tabFromHash in src/logic.js (test/logic.test.mjs runs both on the same cases): the tab named in the address.
+const TABS = ['today', 'journal', 'sessions', 'insights', 'settings'];
+function tabFromHash(hash, tabs, fallback) {
+  const h = String(hash || '').replace(/^#/, '');
+  return tabs.includes(h) ? h : fallback;
+}
+// TAB FROM HASH END
 function go(t) {
   tab = t;
+  // Keep the tab in the address so a refresh stays on it. Replace, not push: Back leaves the app instead of stepping through tabs.
+  try { if (location.hash.slice(1) !== t) history.replaceState(null, '', `${location.pathname}${location.search}#${t}`); } catch {}
   $$('#tabs button').forEach((x) => x.classList.toggle('on', x.dataset.tab === t));
   $$('.tab').forEach((el) => { el.hidden = el.id !== 'tab-' + t; });
   scrollTo(0, 0);

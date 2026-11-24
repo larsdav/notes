@@ -1,7 +1,7 @@
 // Unit tests for the pure logic: carry-over, prep sheet, privacy in the AI prompt, sessions.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, topics, atDay, monthsBack, onThisDay, writingStats, moodPoints, prepSheet, buildSummaryPrompt, extractText, isQuotaError, SYSTEM_PROMPT, moodByDay, beforeAfter, topWords, insights, moodSince, cleanTags, tagInsights, nextRepeatDate, cleanBackup, checkField } from '../src/logic.js';
+import { toLocal, dayOf, validDay, addDays, lastHeld, nextSession, topics, atDay, monthsBack, onThisDay, writingStats, moodPoints, prepSheet, buildSummaryPrompt, extractText, isQuotaError, SYSTEM_PROMPT, moodByDay, beforeAfter, topWords, insights, moodSince, cleanTags, tagInsights, nextRepeatDate, cleanBackup, checkField, tabFromHash } from '../src/logic.js';
 import { readFileSync } from 'node:fs';
 
 // Chicago noon on a day, as epoch ms (CDT/CST handled by picking UTC 17:00/18:00, both still that day)
@@ -382,4 +382,18 @@ test('the copy of the rules in public/app.js answers every case the same as src/
   const copy = new Function(`${m[1]}\nreturn checkField;`)();
   for (const [kind, value, ctx, want] of FIELD_CASES) assert.equal(copy(kind, value, ctx), want, `app.js: ${kind} ${String(value).slice(0, 30)}`);
   for (const [kind, value, ctx] of [['entryText', 5, {}], ['tag', null, {}], ['x', 'y', {}], ['entryDay', '2100-12-31', { today: '2100-12-31' }], ['entryDay', '2101-01-01', {}], ['sessionDate', '1999-12-31', {}]]) assert.equal(copy(kind, value, ctx), checkField(kind, value, ctx), `app.js: ${kind} ${value}`);
+});
+
+const TAB_CASES = [['#journal', 'journal'], ['sessions', 'sessions'], ['#settings', 'settings'], ['#insights', 'insights'], ['#today', 'today'], ['', 'today'], [undefined, 'today'], ['#nonsense', 'today'], ['#<script>', 'today'], ['#Journal', 'today']];
+test('tabFromHash: a real tab in the address opens it, anything else opens Today', () => {
+  const tabs = ['today', 'journal', 'sessions', 'insights', 'settings'];
+  for (const [hash, want] of TAB_CASES) assert.equal(tabFromHash(hash, tabs, 'today'), want, String(hash));
+});
+test('the copy of tabFromHash in public/app.js answers every case the same', () => {
+  const app = readFileSync(new URL('../public/app.js', import.meta.url), 'utf8');
+  const m = app.match(/\/\/ TAB FROM HASH START\n([\s\S]*?)\/\/ TAB FROM HASH END/);
+  assert.ok(m, 'public/app.js has the TAB FROM HASH START / END markers');
+  const { copy, tabs } = new Function(`${m[1]}\nreturn { copy: tabFromHash, tabs: TABS };`)();
+  assert.deepEqual(tabs, ['today', 'journal', 'sessions', 'insights', 'settings']);
+  for (const [hash, want] of TAB_CASES) assert.equal(copy(hash, tabs, 'today'), want, `app.js: ${hash}`);
 });

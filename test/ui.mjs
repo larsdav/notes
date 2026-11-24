@@ -291,7 +291,19 @@ let draftText = '';
     const t = new Date(Date.parse(st.today + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10);
     await fetch('/api/sessions', { method: 'POST', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: JSON.stringify({ date: t }) });
   });
+  // a refresh keeps the tab named in the address; Back does not step through tabs
+  await tab(p, 'journal');
+  ok(await p.evaluate(() => location.hash) === '#journal', 'refresh: the tab is in the address');
+  const hist = await p.evaluate(() => history.length);
+  await tab(p, 'insights'); await tab(p, 'sessions');
+  ok(await p.evaluate(() => history.length) === hist, 'refresh: tapping tabs adds no history entries');
   await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  await p.waitForSelector('#tab-sessions:not([hidden])');
+  ok(true, 'refresh: still on Sessions after a reload');
+  await p.goto(BASE + '/#nonsense'); await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  await p.waitForSelector('#tab-today:not([hidden])');
+  ok(true, 'refresh: an unknown address opens Today');
+  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today
   ok(/Session tomorrow/.test(await p.textContent('#sessLine')) && /Get ready/.test(await p.textContent('#sessLine')), 'desktop: the therapy line says "Get ready" for a session tomorrow', await p.textContent('#sessLine'));
   await p.screenshot({ path: `${SHOTS}/home-1280-nudge.png` });
   await p.click('#sessLine');
@@ -417,7 +429,7 @@ let draftText = '';
     await fetch('/api/notes', { method: 'POST', headers: H, body: JSON.stringify({ text: 'TEST a month ago kestrel', day }) });
     return day;
   });
-  await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today
   if (monthAgo) {
     ok(/A month ago/.test(await p.textContent('#onThisDay')) && /kestrel/.test(await p.textContent('#onThisDay')), 'features: Today shows what was written on this day a month ago');
     await p.click('#onThisDay [data-day]');
@@ -598,7 +610,7 @@ let draftText = '';
 
   // ---- recently deleted
   await apiCall('/api/notes/' + walk.id, 'DELETE');
-  await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today
   ok(!(await state()).notes.some((n) => n.id === walk.id), 'more: a deleted entry leaves the journal');
   await tab(p, 'settings');
   await p.click('#showTrash');
@@ -620,7 +632,7 @@ let draftText = '';
     const r = await (await fetch('/api/notes', { method: 'POST', headers: H, body: JSON.stringify({ text: 'TEST months ago narwhal entry', day, mood: 4 }) })).json();
     return { day, id: r.id };
   }, H);
-  await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today
   const stOld = await state();
   ok(!stOld.notes.some((n) => n.id === old.id) && stOld.days[old.day] === 1, 'more: an entry from months ago is not loaded with the app, only counted');
   await tab(p, 'journal');
@@ -652,7 +664,7 @@ let draftText = '';
   await apiCall('/api/notes/' + old.id, 'DELETE', { discard: true });
 
   // ---- keeping what you're writing on this device: off unless turned on
-  await p.reload(); await p.waitForSelector('#app:not([hidden])');
+  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today
   await p.fill('#compose', 'TEST not kept on the device');
   ok((await p.evaluate(() => Object.keys(localStorage).filter((k) => k !== 'notes-theme').length)) === 0, 'more: by default nothing you write is stored on the device');
   await p.fill('#compose', ''); await p.click('#composeAdd');
@@ -662,7 +674,7 @@ let draftText = '';
   await p.fill('#compose', 'TEST device draft owl');
   await p.check('#composeStar');
   ok(JSON.parse(await p.evaluate(() => localStorage.getItem('notes-draft'))).text === 'TEST device draft owl', 'more: with it on, the entry in the writing box is kept on the device');
-  await p.reload(); await p.waitForSelector('#app:not([hidden])'); // the app closes before the entry is finished
+  await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the app closes before the entry is finished
   await p.waitForFunction(() => document.querySelector('#compose').value === 'TEST device draft owl');
   ok(await p.isChecked('#composeStar'), 'more: after reopening, what you were writing is back in the box, with its details');
   await p.waitForFunction(() => document.querySelector('#composeStatus').textContent === 'Saved', null, { timeout: 8000 });

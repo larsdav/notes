@@ -410,3 +410,10 @@ export function journalText(notes, month) {
   }
   return out.join('\n');
 }
+
+/** The tab a refresh opens on: the one named in the address ('#journal' or 'journal') if it is one of `tabs`, else `fallback`.
+ *  public/app.js has a copy (it is not a module); test/logic.test.mjs runs both on the same cases. */
+export function tabFromHash(hash, tabs, fallback) {
+  const h = String(hash || '').replace(/^#/, '');
+  return tabs.includes(h) ? h : fallback;
+}

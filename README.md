@@ -12,6 +12,9 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
 
 ## What it does
 
+- **Tabs** stay in the address (`#journal`, `#sessions`, `#insights`, `#settings`), so a refresh or reopening the app
+  stays on the tab you were on; an unknown address opens Today. Switching tabs replaces the address, so Back leaves
+  the app instead of stepping through tabs.
 - **Today** (the page it opens on): the date and one large writing box. It autosaves as you type (Gboard's mic works in
   it), and **Save entry** finishes the entry and clears the box. You can write as many entries a day as you like, up to
   20,000 characters each.
