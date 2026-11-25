@@ -417,3 +417,17 @@ export function tabFromHash(hash, tabs, fallback) {
   const h = String(hash || '').replace(/^#/, '');
   return tabs.includes(h) ? h : fallback;
 }
+
+// ---------- inside Home ----------
+// Home (larsdav/home) forwards /notes/… here with X-Forwarded-Prefix: /notes. Only "/" + lower-case letters counts.
+export const prefixOf = (v) => (typeof v === 'string' && /^\/[a-z]+$/.test(v) ? v : '');
+/**
+ * The install manifest for where the app is served. Browsers resolve a manifest's "id" against the root of the
+ * address, so inside Home "/" would be Home's own identity: there the id becomes the app's path. At the app's own
+ * address (no prefix) the file is returned as it is, so an installed app keeps its identity.
+ */
+export function manifestFor(text, prefix) {
+  if (!prefix) return text;
+  let m; try { m = JSON.parse(text); } catch { return text; }
+  return JSON.stringify({ ...m, id: prefix + '/' }, null, 2);
+}

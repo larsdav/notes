@@ -129,7 +129,7 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   application's session duration. The app has no password and stores nothing about sign-ins.
 - **The Worker checks Access's token as well.** Every request must carry a valid `Cf-Access-Jwt-Assertion` token:
   signed by the team's current keys (fetched from `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs` and
-  cached), issued by `ACCESS_TEAM_DOMAIN`, for the `ACCESS_AUD` application, not expired, and for an email in
+  cached), issued by `ACCESS_TEAM_DOMAIN`, for one of the `ACCESS_AUD` applications, not expired, and for an email in
   `ACCESS_EMAILS`. Anything else gets 401, and missing settings get 503, so a mistake in the Access policy, or a route
   that skips Access, fails closed. A service token (no email) is accepted only if its client id is in
   `ACCESS_SERVICE_TOKENS` (for the live smoke test).
@@ -225,6 +225,19 @@ in Zero Trust.
   on by default, with a switch and *Send a test email* under Settings. It goes through Cloudflare Email Routing to the
   first `ACCESS_EMAILS` address (which must be a verified destination there), from `MAIL_FROM`.
 
+
+## Inside Home
+
+Notes also opens inside Home (`larsdav/home`), at `https://home.therealdavidlarsen.workers.dev/notes/`. Home forwards
+`/notes/…` to this Worker over a service binding with `/notes` taken off, the origin kept and
+`X-Forwarded-Prefix: /notes` set, so the API and its checks don't change. The page and service worker use addresses
+relative to where the app is served, so they work at either address; the service worker clears only caches named
+`notes-`, because Home's apps share one origin. The install manifest's `id` stays `/` at the app's own address (an
+installed app keeps its identity); inside Home the Worker serves it with `id` `/notes/`, since `/` there is Home's.
+A sign-in through Home carries Home's Access audience, so Home's tag must be added to `ACCESS_AUD` (after the Access
+application exists) before Notes works there. The AI connection (`/mcp`), reminder emails and backups stay on the
+app's own address.
+
 ## Develop and test
 
 ```sh
@@ -264,8 +277,8 @@ mood_checkins, settings, ai_usage).
 - The Zero Trust Access application **Notes** covers `weekly-notes.therealdavidlarsen.workers.dev` (and the Worker
   itself). Its policy **Only David** allows one email, the login method is a one-time PIN by email, and a sign-in
   lasts 30 days. It is the same setup as the Daily Word app.
-- The Worker's settings are in `wrangler.toml` `[vars]`: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` (the Notes app's AUD tag)
-  and `ACCESS_EMAILS`. `scripts/mk-deploy.mjs deploy` sends them with every deploy. To let someone else in, add their
+- The Worker's settings are in `wrangler.toml` `[vars]`: `ACCESS_TEAM_DOMAIN`, `ACCESS_AUD` (the Notes app's AUD tag,
+  and Home's, comma separated: see "Inside Home") and `ACCESS_EMAILS`. `scripts/mk-deploy.mjs deploy` sends them with every deploy. To let someone else in, add their
   email both to the Access policy and to `ACCESS_EMAILS`.
 - `ACCESS_SERVICE_TOKENS` (optional, for the live smoke test): see Develop and test.
 

@@ -1,6 +1,6 @@
 // Notes: Cloudflare Worker (static assets inlined) + D1 + Workers AI. Single user, signed in through Cloudflare Access.
 import { ASSETS, ASSET_VERSION } from './assets.gen.js';
-import { TZ, LIM, dayOf, validDay, atDay, lastHeld, moodPoints, onThisDay, isScore, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, sessionReminder, addDays, customTags, CUSTOM_TAGS_MAX, MOOD_TAGS, TRASH_DAYS, validMonth, journalText, checkField } from './logic.js';
+import { TZ, LIM, dayOf, validDay, atDay, lastHeld, moodPoints, onThisDay, isScore, prepSheet, buildSummaryPrompt, extractText, isQuotaError, insights, PHASES, cleanTags, nextSession, nextRepeatDate, prefixOf, manifestFor, REPEATS, TONES, cleanBackup, BACKUPS_KEPT, backupName, isBackupName, sessionReminder, addDays, customTags, CUSTOM_TAGS_MAX, MOOD_TAGS, TRASH_DAYS, validMonth, journalText, checkField } from './logic.js';
 import { teamIssuer, listOf, keyStore, verifyAccess } from './access.js';
 import { mcpFetch } from './mcp.js';
 
@@ -68,10 +68,12 @@ function accessKeys(issuer, env, dev) {
  * service token. Each audience opens only its own side: an app sign-in can't call /mcp, and an AI's token can't call /api.
  */
 async function accessUser(request, env, url, mcp = false) {
-  const issuer = teamIssuer(env.ACCESS_TEAM_DOMAIN), aud = String((mcp ? env.ACCESS_MCP_AUD : env.ACCESS_AUD) || '').trim();
+  // ACCESS_AUD may list several audiences: this app's own Access application and Home's (larsdav/home), which
+  // forwards /notes/ here. The AI connection's audience stays its own.
+  const issuer = teamIssuer(env.ACCESS_TEAM_DOMAIN), aud = mcp ? String(env.ACCESS_MCP_AUD || '').trim() : listOf(env.ACCESS_AUD);
   const emails = listOf(env.ACCESS_EMAILS), services = mcp ? [] : listOf(env.ACCESS_SERVICE_TOKENS);
   const dev = !!env.ACCESS_DEV_CERTS;
-  if (!issuer || !aud || !(emails.length || services.length) || (dev && !LOCAL_HOSTS.has(url.hostname))) return { error: 'Sign-in is not configured yet.', status: 503 };
+  if (!issuer || !aud.length || !(emails.length || services.length) || (dev && !LOCAL_HOSTS.has(url.hostname))) return { error: 'Sign-in is not configured yet.', status: 503 };
   const token = request.headers.get('cf-access-jwt-assertion');
   if (!token) return { error: 'Signed out', status: 401 };
   let user = null;
@@ -698,7 +700,12 @@ export default {
       }
       if (request.method !== 'GET' && request.method !== 'HEAD') return withSec(new Response('Method not allowed', { status: 405 }));
       const name = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
-      const res = serveAsset(name, request);
+      let res = serveAsset(name, request);
+      const prefix = prefixOf(request.headers.get('x-forwarded-prefix'));
+      if (res && prefix && name === 'manifest.webmanifest' && res.status === 200) { // its own install identity inside Home
+        const headers = new Headers(res.headers); headers.delete('etag'); headers.delete('content-length');
+        res = new Response(manifestFor(await res.text(), prefix), { status: 200, headers });
+      }
       return withSec(res || new Response('Not found', { status: 404, headers: { 'content-type': 'text/plain' } }));
     } catch (err) {
       console.error('error', err && err.name);

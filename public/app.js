@@ -189,7 +189,7 @@ $('#signInBtn').addEventListener('click', async () => {
   try { await load(); return; } catch (e) { if (e.message !== 'signed out') { $('#loginErr').textContent = e.message; return; } }
   finally { $('#signInBtn').disabled = false; }
   if (!savers.size) { location.reload(); return; }
-  window.open('/', '_blank', 'noopener');
+  window.open('./', '_blank', 'noopener'); // this app's own page, at its address or inside Home
   $('#loginErr').textContent = 'Sign in on the new tab, then come back here.';
 });
 async function signOut() {
@@ -212,7 +212,7 @@ let startTabDone = false;    // the tab named in the address opens once, on the 
 async function load() {
   await flushAll();
   const seq = ++loadSeq;
-  const [st, me] = await Promise.all([api('/api/state'), api('/api/me')]);
+  const [st, me] = await Promise.all([api('api/state'), api('api/me')]);
   if (seq !== loadSeq) return; // a newer load started meanwhile (two quick taps); let that one draw
   signedInAs = me.email;
   S = st; monthCache.clear();
@@ -281,7 +281,7 @@ function renderToday() {
 const monthHere = (month) => month + '-01' >= S.notesFrom;
 async function ensureMonth(month) {
   if (monthHere(month) || monthCache.has(month)) return;
-  try { monthCache.set(month, (await api('/api/notes?month=' + month)).notes); }
+  try { monthCache.set(month, (await api('api/notes?month=' + month)).notes); }
   catch (e) { if (e.message !== 'signed out') toast(e.message); }
 }
 const findNote = (id) => S && (S.notes.find((x) => x.id === id) || [...monthCache.values()].flat().find((x) => x.id === id));
@@ -312,7 +312,7 @@ function hwLi(i, showFrom) {
 function bindHw(root) {
   $$('[data-item] [data-act=done]', root).forEach((cb) => cb.addEventListener('change', async () => {
     const id = +cb.closest('[data-item]').dataset.item;
-    try { await api('/api/items/' + id, { method: 'PUT', body: { done: cb.checked } }); toast(cb.checked ? 'Nice work. Marked done.' : 'Marked not done.'); await load(); } catch (e) { cb.checked = !cb.checked; toast(e.message); }
+    try { await api('api/items/' + id, { method: 'PUT', body: { done: cb.checked } }); toast(cb.checked ? 'Nice work. Marked done.' : 'Marked not done.'); await load(); } catch (e) { cb.checked = !cb.checked; toast(e.message); }
   }));
 }
 
@@ -360,7 +360,7 @@ function entryCard(n) {
 function bindNote(card) {
   const id = +card.dataset.note;
   const n = () => findNote(id);
-  const put = async (body, msg) => { try { await api('/api/notes/' + id, { method: 'PUT', body }); if (msg) toast(msg); await load(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } };
+  const put = async (body, msg) => { try { await api('api/notes/' + id, { method: 'PUT', body }); if (msg) toast(msg); await load(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } };
   const star = card.querySelector('[data-act=star]');
   // pointerdown comes before the tap clears a selection: note the passage then, use it on the click
   let passage = null;
@@ -372,17 +372,17 @@ function bindNote(card) {
   });
   if (card.querySelector('[data-act=ai]')) card.querySelector('[data-act=ai]').addEventListener('click', () => put({ ai: !n().ai }, n().ai ? 'A connected AI can no longer read this entry.' : 'A connected AI can read this entry.'));
   card.querySelector('[data-act=private]').addEventListener('click', () => put({ private: !n().private }, n().private ? 'No longer private.' : 'Private: never sent to any AI, and left off the prep sheet.'));
-  card.querySelector('[data-act=delete]').addEventListener('click', () => deleteWithUndo('note', id, '/api/notes/' + id, 'Entry deleted.'));
+  card.querySelector('[data-act=delete]').addEventListener('click', () => deleteWithUndo('note', id, 'api/notes/' + id, 'Entry deleted.'));
   const ta = card.querySelector('textarea.edit');
   card.querySelector('[data-act=edit]').addEventListener('click', async () => {
     if (editingNote === id) { editingNote = null; await flushAll(); await load(); }
     else { await flushAll(); editingNote = id; renderEntries(); const t = $(`#tab-${tab} [data-note="${id}"] textarea`); if (t) { t.focus(); t.setSelectionRange(t.value.length, t.value.length); } }
   });
   if (!ta) return;
-  const saver = autosaver(async (text) => { if (!text.trim()) return 'Empty, not saved'; await api('/api/notes/' + id, { method: 'PUT', body: { text } }); const x = n(); if (x) x.text = text.trim(); }, () => card.querySelector('[data-status]'));
+  const saver = autosaver(async (text) => { if (!text.trim()) return 'Empty, not saved'; await api('api/notes/' + id, { method: 'PUT', body: { text } }); const x = n(); if (x) x.text = text.trim(); }, () => card.querySelector('[data-status]'));
   ta.addEventListener('input', () => saver.push(ta.value));
   // mood, tags and date save at once; the text box keeps its place
-  const quiet = async (body, then) => { try { await api('/api/notes/' + id, { method: 'PUT', body }); const x = n(); if (x) Object.assign(x, body); if (then) then(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } };
+  const quiet = async (body, then) => { try { await api('api/notes/' + id, { method: 'PUT', body }); const x = n(); if (x) Object.assign(x, body); if (then) then(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } };
   $$('[data-emood]', card).forEach((b) => b.addEventListener('click', () => {
     const v = n().mood === +b.dataset.emood ? null : +b.dataset.emood;
     quiet({ mood: v }, () => $$('[data-emood]', card).forEach((x) => { const on = +x.dataset.emood === v; x.classList.toggle('on', on); x.setAttribute('aria-pressed', on); }));
@@ -391,7 +391,7 @@ function bindNote(card) {
   card.querySelector('[data-eday]').addEventListener('change', async (e) => {
     const day = e.target.value; if (!day) return;
     await flushAll();
-    try { await api('/api/notes/' + id, { method: 'PUT', body: { day } }); if (journalDay) { journalDay = day; journalMonth = day.slice(0, 7); } await load(); toast(`Moved to ${fmtDay(day)}.`); } catch (err) { if (err.message !== 'signed out') toast(err.message); }
+    try { await api('api/notes/' + id, { method: 'PUT', body: { day } }); if (journalDay) { journalDay = day; journalMonth = day.slice(0, 7); } await load(); toast(`Moved to ${fmtDay(day)}.`); } catch (err) { if (err.message !== 'signed out') toast(err.message); }
   });
 }
 
@@ -435,14 +435,14 @@ function renderJournal() {
     go('today'); $('#compose').focus();
   }));
   $$('#journalList [data-note]').forEach(bindNote);
-  $$('[data-act=delmood]', el).forEach((b) => b.addEventListener('click', () => { const id = +b.closest('[data-moodid]').dataset.moodid; deleteWithUndo('mood', id, '/api/moods/' + id, 'Check-in deleted.'); }));
+  $$('[data-act=delmood]', el).forEach((b) => b.addEventListener('click', () => { const id = +b.closest('[data-moodid]').dataset.moodid; deleteWithUndo('mood', id, 'api/moods/' + id, 'Check-in deleted.'); }));
 }
 
 // One month laid out for reading, printing (or "Save as PDF" from the print box) and download as a text file.
 function openMonth(month, days) {
   const title = monthFmt.format(dayDate(month + '-01'));
   $('#prep').innerHTML = `<div class="prep-inner">
-    <div class="bar"><button class="btn ghost" id="prepClose">‹ Back</button><span class="row"><a class="btn" id="monthFile" href="/api/journal/${month}.md" download>Download as text</a><button class="btn" id="prepPrint">Print or save as PDF</button></span></div>
+    <div class="bar"><button class="btn ghost" id="prepClose">‹ Back</button><span class="row"><a class="btn" id="monthFile" href="api/journal/${month}.md" download>Download as text</a><button class="btn" id="prepPrint">Print or save as PDF</button></span></div>
     <h1 id="monthTitle">${esc(title)}</h1>
     ${days.map(([d, g]) => `<h3>${esc(longDayFmt.format(dayDate(d)))}</h3>${g.notes.map((n) => `<p class="muted small m0">${esc([timeFmt.format(new Date(n.created_at)), n.mood != null ? `${n.mood} · ${MOOD[n.mood]}` : '', (n.tags || []).map(cap).join(', ')].filter(Boolean).join(' · '))}</p><p class="month-txt">${esc(n.text)}</p>`).join('')}`).join('')}
   </div>`;
@@ -498,13 +498,13 @@ const composeSaver = autosaver(async (text) => {
 }, $('#composeStatus'), 1200);
 async function composeSave(text) {
   text = text.trim();
-  if (!text) { if (composeId != null) { await api('/api/notes/' + composeId, { method: 'DELETE', body: { discard: true } }); composeId = null; } return; }
+  if (!text) { if (composeId != null) { await api('api/notes/' + composeId, { method: 'DELETE', body: { discard: true } }); composeId = null; } return; }
   if (checkField('entryDay', $('#composeDay').value, { today: S && S.today })) return 'Not saved: pick today or an earlier day'; // the server would refuse it; the Save entry button explains
   const flags = { ...composeFlags };
   if (composeId == null) {
-    const r = await api('/api/notes', { method: 'POST', body: { text, starred: $('#composeStar').checked, private: $('#composePrivate').checked, mood: composeMood, tags: composeTagList(), ...($('#composeDay').value ? { day: $('#composeDay').value } : {}) } });
+    const r = await api('api/notes', { method: 'POST', body: { text, starred: $('#composeStar').checked, private: $('#composePrivate').checked, mood: composeMood, tags: composeTagList(), ...($('#composeDay').value ? { day: $('#composeDay').value } : {}) } });
     composeId = r.id; keepDraft();
-  } else await api('/api/notes/' + composeId, { method: 'PUT', body: { text, ...flags } });
+  } else await api('api/notes/' + composeId, { method: 'PUT', body: { text, ...flags } });
   for (const k of Object.keys(flags)) if (composeFlags[k] === flags[k]) delete composeFlags[k];
 }
 $('#compose').addEventListener('input', () => { composeSaver.push($('#compose').value); keepDraft(); });
@@ -566,7 +566,7 @@ function renderSessions() {
     const card = $('#newDate').closest('.card');
     if (!showProblems(card, [[$('#newDate'), checkField('sessionDate', $('#newDate').value)]])) return;
     const btn = $('#newSess'); btn.disabled = true; // a re-render replaces the button, so keep hold of this one
-    try { const r = await api('/api/sessions', { method: 'POST', body: { date: $('#newDate').value } }); openSessionId = r.id; await load(); toast('Session created.'); } catch (e) { refused(e, card, $('#newDate').closest('.add-row')); } finally { btn.disabled = false; }
+    try { const r = await api('api/sessions', { method: 'POST', body: { date: $('#newDate').value } }); openSessionId = r.id; await load(); toast('Session created.'); } catch (e) { refused(e, card, $('#newDate').closest('.add-row')); } finally { btn.disabled = false; }
   });
   $$('[data-sess]', el).forEach((b) => b.addEventListener('click', () => { openSessionId = +b.dataset.sess; renderSessions(); scrollTo(0, 0); }));
 }
@@ -663,12 +663,12 @@ function renderSession(el, s) {
   </div>`;
 
   const sid = s.id;
-  const putS = (body) => api('/api/sessions/' + sid, { method: 'PUT', body });
+  const putS = (body) => api('api/sessions/' + sid, { method: 'PUT', body });
   $('#backSess').addEventListener('click', async () => { await flushAll(); openSessionId = null; renderSessions(); scrollTo(0, 0); });
   if ($('#sessAi')) $('#sessAi').addEventListener('change', async (e) => { try { await putS({ ai: e.target.checked }); const x = sessionById(sid); if (x) x.ai = e.target.checked ? 1 : 0; toast(e.target.checked ? 'A connected AI can read this session.' : 'A connected AI can no longer read this session.'); } catch (err) { e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); } });
   $('#sessDate').addEventListener('change', async (e) => { if (!e.target.value) return; try { await putS({ date: e.target.value }); await load(); toast('Date updated.'); } catch (err) { toast(err.message); } });
   $$('[data-topic]', el).forEach((cb) => cb.addEventListener('change', async () => {
-    try { await api('/api/notes/' + cb.dataset.topic, { method: 'PUT', body: cb.checked ? { covered: true, session_id: sid } : { covered: false } }); await load(); } catch (e) { cb.checked = !cb.checked; toast(e.message); }
+    try { await api('api/notes/' + cb.dataset.topic, { method: 'PUT', body: cb.checked ? { covered: true, session_id: sid } : { covered: false } }); await load(); } catch (e) { cb.checked = !cb.checked; toast(e.message); }
   }));
   const disc = autosaver(async (v) => { await putS({ discussed: v }); const x = S && sessionById(sid); if (x) x.discussed = v; }, $('#discStatus'));
   $('#discussed').addEventListener('input', (e) => disc.push(e.target.value));
@@ -677,7 +677,7 @@ function renderSession(el, s) {
   const addItem = async (kind, input) => {
     const card = input.closest('.card');
     if (!showProblems(card, [[input, checkField('itemText', input.value, { item: kind })]])) return;
-    try { await api(`/api/sessions/${sid}/items`, { method: 'POST', body: { kind, text: input.value.trim() } }); await load(); const again = $(kind === 'homework' ? '#hwNew' : '#tkNew'); if (again) again.focus(); } catch (e) { refused(e, card, input.closest('.add-row')); }
+    try { await api(`api/sessions/${sid}/items`, { method: 'POST', body: { kind, text: input.value.trim() } }); await load(); const again = $(kind === 'homework' ? '#hwNew' : '#tkNew'); if (again) again.focus(); } catch (e) { refused(e, card, input.closest('.add-row')); }
   };
   for (const [k, inp, btn] of [['takeaway', '#tkNew', '#tkAdd'], ['homework', '#hwNew', '#hwAdd']]) {
     $(btn).addEventListener('click', () => addItem(k, $(inp)));
@@ -686,7 +686,7 @@ function renderSession(el, s) {
   bindHw(el);
   bindDrafts(el);
   for (const ph of ['before', 'after']) $$(`[data-${ph}]`, el).forEach((b) => b.addEventListener('click', async () => {
-    try { await api('/api/moods', { method: 'POST', body: { score: +b.dataset[ph], phase: ph, session_id: sid } }); toast(`Mood ${ph} the session saved.`); await load(); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+    try { await api('api/moods', { method: 'POST', body: { score: +b.dataset[ph], phase: ph, session_id: sid } }); toast(`Mood ${ph} the session saved.`); await load(); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
   }));
   $$('[data-prompt]', el).forEach((b) => b.addEventListener('click', async () => {
     const box = b.closest('.prompt').querySelector('textarea'), text = box.value.trim(), kind = b.dataset.kind;
@@ -694,8 +694,8 @@ function renderSession(el, s) {
     if (!showProblems(group, [[box, checkField('answer', box.value, { max: kind === 'topic' ? 4000 : 1000 })]])) return;
     b.disabled = true;
     try {
-      if (kind === 'topic') await api('/api/notes', { method: 'POST', body: { text, starred: true, private: $('#beforePrivate').checked } });
-      else await api(`/api/sessions/${sid}/items`, { method: 'POST', body: { kind, text, private: $('#afterPrivate').checked } });
+      if (kind === 'topic') await api('api/notes', { method: 'POST', body: { text, starred: true, private: $('#beforePrivate').checked } });
+      else await api(`api/sessions/${sid}/items`, { method: 'POST', body: { kind, text, private: $('#afterPrivate').checked } });
       drafts.delete(box.dataset.draft);
       toast(kind === 'topic' ? 'Added to your journal, flagged for this session.' : kind === 'takeaway' ? 'Added as a takeaway.' : 'Added as homework. It stays on the Sessions page until done.');
       await load();
@@ -703,8 +703,8 @@ function renderSession(el, s) {
   }));
   $$('[data-item]', el).forEach((li) => {
     const id = +li.dataset.item, it = S.items.find((x) => x.id === id);
-    li.querySelector('[data-act=private]').addEventListener('click', async () => { try { await api('/api/items/' + id, { method: 'PUT', body: { private: !it.private } }); await load(); } catch (e) { toast(e.message); } });
-    li.querySelector('[data-act=del]').addEventListener('click', () => deleteWithUndo('item', id, '/api/items/' + id, 'Deleted.'));
+    li.querySelector('[data-act=private]').addEventListener('click', async () => { try { await api('api/items/' + id, { method: 'PUT', body: { private: !it.private } }); await load(); } catch (e) { toast(e.message); } });
+    li.querySelector('[data-act=del]').addEventListener('click', () => deleteWithUndo('item', id, 'api/items/' + id, 'Deleted.'));
   });
   $$('[data-inc]', el).forEach((cb) => cb.addEventListener('change', () => { if (cb.checked) ex.delete(cb.dataset.inc); else ex.add(cb.dataset.inc); }));
   $$('input[name=tone]', el).forEach((r) => r.addEventListener('change', () => tones.set(sid, r.value)));
@@ -726,14 +726,14 @@ function renderSession(el, s) {
     const box = $('#versionList'); if (!box) return;
     await sum.flush();
     let versions;
-    try { ({ versions } = await api(`/api/sessions/${sid}/versions`)); } catch (e) { if (e.message !== 'signed out') box.textContent = e.message; return; }
+    try { ({ versions } = await api(`api/sessions/${sid}/versions`)); } catch (e) { if (e.message !== 'signed out') box.textContent = e.message; return; }
     box.innerHTML = versions.length
       ? `<ul class="list">${versions.map((v) => `<li data-ver="${v.id}"><div class="body"><div class="meta">${esc(fmtStamp(v.created_at))}${v.tone ? ' · ' + esc(v.tone) : ''}</div><div class="txt ver-txt">${esc(v.text)}</div></div><button class="btn sm" data-act="restore">Use this</button></li>`).join('')}</ul>`
       : '<p class="empty">None yet. When a new draft replaces your summary, the one it replaced is kept here (the last 10).</p>';
     $$('[data-act=restore]', box).forEach((b) => b.addEventListener('click', async () => {
       await sum.flush();
       try {
-        const r = await api(`/api/sessions/${sid}/versions/${b.closest('[data-ver]').dataset.ver}/restore`, { method: 'POST' });
+        const r = await api(`api/sessions/${sid}/versions/${b.closest('[data-ver]').dataset.ver}/restore`, { method: 'POST' });
         $('#summaryText').value = r.summary; $('#sumStatus').textContent = 'Saved';
         const x = sessionById(sid); if (x) Object.assign(x, { summary: r.summary, summary_tone: r.summary_tone, summary_at: r.summary_at });
         toast('Restored. The summary it replaced is kept here too.');
@@ -750,7 +750,7 @@ function renderSession(el, s) {
     const exclude = { discussed: ex.has('d'), items: [...ex].filter((k) => k.startsWith('i:')).map((k) => +k.slice(2)), notes: [...ex].filter((k) => k.startsWith('n:')).map((k) => +k.slice(2)) };
     const t = ($('input[name=tone]:checked') || {}).value || 'warm';
     try {
-      const r = await api(`/api/sessions/${sid}/draft`, { method: 'POST', body: { tone: t, exclude } });
+      const r = await api(`api/sessions/${sid}/draft`, { method: 'POST', body: { tone: t, exclude } });
       $('#summaryText').value = r.draft;
       S.ai.draftsToday = r.draftsToday;
       $('#draftStatus').textContent = `${r.draftsToday} of ${r.limit} drafts used today`;
@@ -763,7 +763,7 @@ function renderSession(el, s) {
   });
   $('#delSess').addEventListener('click', async () => {
     if (!confirm('Delete this session, its takeaways, homework and summary? Topics you checked off stay checked off. This cannot be undone.')) return;
-    try { await api('/api/sessions/' + sid, { method: 'DELETE' }); openSessionId = null; await load(); toast('Session deleted.'); } catch (e) { toast(e.message); }
+    try { await api('api/sessions/' + sid, { method: 'DELETE' }); openSessionId = null; await load(); toast('Session deleted.'); } catch (e) { toast(e.message); }
   });
 }
 
@@ -771,7 +771,7 @@ function renderSession(el, s) {
 async function openPrep() {
   await flushAll();
   let p;
-  try { p = await api('/api/prep'); } catch (e) { if (e.message !== 'signed out') toast(e.message); return; }
+  try { p = await api('api/prep'); } catch (e) { if (e.message !== 'signed out') toast(e.message); return; }
   const li = (n) => `<li>${esc(n.text)}</li>`;
   $('#prep').innerHTML = `<div class="prep-inner">
     <div class="bar"><button class="btn ghost" id="prepClose">‹ Back</button><button class="btn" id="prepPrint">Print</button></div>
@@ -886,7 +886,7 @@ function renderSettings() {
       <p class="muted small">${signedInAs ? `Signed in as <b>${esc(signedInAs)}</b> through Cloudflare Access.` : 'Signed in through Cloudflare Access.'} How long you stay signed in, and who is allowed in, are set in Cloudflare Zero Trust (Access, Applications). To sign out every device, revoke sessions there.</p>
       <div class="row"><button class="btn" id="lock2">Sign out</button></div></div>
     <div class="card"><h3>Backup</h3><p class="muted small">Download everything (journal entries, sessions, takeaways, homework, summaries, moods) as a JSON file. Keep it somewhere private.</p>
-      <div class="row"><a class="btn" id="exportBtn" href="/api/export" download>Download my data</a><label class="btn" for="restoreFile">Restore from a backup</label><input type="file" id="restoreFile" accept="application/json,.json" hidden></div>
+      <div class="row"><a class="btn" id="exportBtn" href="api/export" download>Download my data</a><label class="btn" for="restoreFile">Restore from a backup</label><input type="file" id="restoreFile" accept="application/json,.json" hidden></div>
       <p class="muted small">Restoring only adds back what's missing. Nothing already in the app is changed or removed.</p>
       ${S.features && S.features.backups ? `<p class="muted small">A copy is also saved automatically every day (the last 30 are kept, in your own private Cloudflare storage).</p>
       <div class="row"><button class="btn" id="showBackups">Saved copies</button></div><div id="backupList" hidden></div>` : ''}</div>
@@ -915,7 +915,7 @@ function renderSettings() {
   $('#saveTherapist').addEventListener('click', async () => {
     const card = $('#therapist').closest('.card');
     if (!showProblems(card, [[$('#therapist'), checkField('therapist', $('#therapist').value)]])) return;
-    try { await api('/api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { refused(e, card, $('#therapist').closest('.add-row')); }
+    try { await api('api/settings', { method: 'PUT', body: { therapist: $('#therapist').value } }); await load(); toast('Saved.'); } catch (e) { refused(e, card, $('#therapist').closest('.add-row')); }
   });
   $$('input[name=theme]').forEach((r) => r.addEventListener('change', () => {
     try { if (r.value === 'auto') localStorage.removeItem('notes-theme'); else localStorage.setItem('notes-theme', r.value); } catch {}
@@ -923,24 +923,24 @@ function renderSettings() {
   }));
   $('#lock2').addEventListener('click', () => signOut());
   $$('input[name=repeat]').forEach((r) => r.addEventListener('change', async () => {
-    try { await api('/api/settings', { method: 'PUT', body: { repeat_every: +r.value } }); await load(); toast(+r.value ? 'Sessions repeat. The next one is added for you.' : 'Sessions no longer repeat.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+    try { await api('api/settings', { method: 'PUT', body: { repeat_every: +r.value } }); await load(); toast(+r.value ? 'Sessions repeat. The next one is added for you.' : 'Sessions no longer repeat.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
   }));
   const kb = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
   const drawBackups = (r) => {
     const el = $('#backupList'); if (!el) return;
     el.hidden = false;
-    el.innerHTML = `${r.backups.length ? `<ul class="list">${r.backups.map((b) => `<li><div class="body"><div class="txt">${esc(fmtDay(b.day, true))}</div><div class="meta">${esc(kb(b.size))} · <a href="/api/backups/${encodeURIComponent(b.name)}" download>Download</a></div></div></li>`).join('')}</ul>` : '<p class="empty">No copies yet. The first is saved this evening.</p>'}
+    el.innerHTML = `${r.backups.length ? `<ul class="list">${r.backups.map((b) => `<li><div class="body"><div class="txt">${esc(fmtDay(b.day, true))}</div><div class="meta">${esc(kb(b.size))} · <a href="api/backups/${encodeURIComponent(b.name)}" download>Download</a></div></div></li>`).join('')}</ul>` : '<p class="empty">No copies yet. The first is saved this evening.</p>'}
       <div class="row"><button class="btn" id="backupNow">Save a copy now</button></div>
       <p class="muted small">To bring one back, download it, then use "Restore from a backup".</p>`;
-    $('#backupNow').addEventListener('click', async () => { try { drawBackups(await api('/api/backups', { method: 'POST' })); toast('Saved a copy.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
+    $('#backupNow').addEventListener('click', async () => { try { drawBackups(await api('api/backups', { method: 'POST' })); toast('Saved a copy.'); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
   };
-  if ($('#showBackups')) $('#showBackups').addEventListener('click', async () => { try { drawBackups(await api('/api/backups')); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
+  if ($('#showBackups')) $('#showBackups').addEventListener('click', async () => { try { drawBackups(await api('api/backups')); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
   if ($('#remind')) $('#remind').addEventListener('change', async (e) => {
-    try { await api('/api/settings', { method: 'PUT', body: { remind: e.target.checked } }); S.settings.remind = e.target.checked; toast(e.target.checked ? 'You\'ll get an email the evening before a session.' : 'Reminders are off.'); }
+    try { await api('api/settings', { method: 'PUT', body: { remind: e.target.checked } }); S.settings.remind = e.target.checked; toast(e.target.checked ? 'You\'ll get an email the evening before a session.' : 'Reminders are off.'); }
     catch (err) { e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); }
   });
   const setting = async (e, body, msg) => { // a checkbox or choice that goes back if it couldn't be saved
-    try { Object.assign(S.settings, await api('/api/settings', { method: 'PUT', body })); delete S.settings.ok; if (msg) toast(msg); return true; }
+    try { Object.assign(S.settings, await api('api/settings', { method: 'PUT', body })); delete S.settings.ok; if (msg) toast(msg); return true; }
     catch (err) { if (e && e.target.type === 'checkbox') e.target.checked = !e.target.checked; if (err.message !== 'signed out') toast(err.message); return false; }
   };
   if ($('#aiConnect')) {
@@ -953,7 +953,7 @@ function renderSettings() {
     const TOOL = { get_overview: 'Looked at the overview', list_entries: 'Read entries', search: 'Searched', list_sessions: 'Read sessions', get_mood: 'Read moods', add_entry: 'Added an entry' };
     $('#showAiLog').addEventListener('click', async () => {
       try {
-        const r = await api('/api/ai-log'), el = $('#aiLog'); el.hidden = false;
+        const r = await api('api/ai-log'), el = $('#aiLog'); el.hidden = false;
         el.innerHTML = r.log.length ? `<ul class="list">${r.log.map((x) => `<li><div class="body"><div class="txt">${esc(TOOL[x.tool] || x.tool)}${x.ok ? '' : ' <span class="muted small">(refused or failed)</span>'}</div><div class="meta">${esc(fmtStamp(x.at))}</div></div></li>`).join('')}</ul><p class="muted small">The newest 30. Only what it did and when is kept, never what it asked or read.</p>` : '<p class="empty">Nothing yet.</p>';
       } catch (e) { if (e.message !== 'signed out') toast(e.message); }
     });
@@ -965,7 +965,7 @@ function renderSettings() {
     if (!showProblems(card, [[$('#tagNew'), checkField('tag', $('#tagNew').value, { existing: allTags(), ownCount: S.settings.tags.length })]])) return;
     const t = $('#tagNew').value.toLowerCase().replace(/\s+/g, ' ').trim();
     const btn = $('#tagAdd'); btn.disabled = true;
-    try { Object.assign(S.settings, await api('/api/settings', { method: 'PUT', body: { tags: [...S.settings.tags, t] } })); delete S.settings.ok; render(); }
+    try { Object.assign(S.settings, await api('api/settings', { method: 'PUT', body: { tags: [...S.settings.tags, t] } })); delete S.settings.ok; render(); }
     catch (e) { if (e.status === 400) setFieldError($('#tagNew'), e.message); else refused(e, card, row); } // the server names this field only for tag rules
     finally { btn.disabled = false; }
   };
@@ -974,13 +974,13 @@ function renderSettings() {
   $$('[data-untag]').forEach((b) => b.addEventListener('click', () => saveTags(S.settings.tags.filter((t) => t !== b.dataset.untag))));
   // recently deleted
   const drawTrash = async () => {
-    let r; try { r = await api('/api/trash'); } catch (e) { if (e.message !== 'signed out') toast(e.message); return; }
+    let r; try { r = await api('api/trash'); } catch (e) { if (e.message !== 'signed out') toast(e.message); return; }
     const el = $('#trashList'); if (!el) return; el.hidden = false;
     el.innerHTML = r.items.length ? `<ul class="list">${r.items.map((x) => `<li data-trash="${x.id}"><div class="body"><div class="txt">${esc(x.text)}${x.long ? '…' : ''}</div><div class="meta">${x.created_at ? 'Written ' + esc(fmtStamp(x.created_at)) + ' · ' : ''}${x.days_left <= 1 ? 'removed for good tomorrow' : `${x.days_left} days left`}</div></div><button class="btn sm" data-act="untrash">Put back</button><button class="icon-btn" data-act="forever" title="Delete for good">Delete</button></li>`).join('')}</ul>
       <div class="row end"><button class="btn danger ghost sm" id="emptyTrash">Delete all for good</button></div>` : '<p class="empty">Nothing here.</p>';
-    $$('[data-act=untrash]', el).forEach((b) => b.addEventListener('click', async () => { try { const x = await api(`/api/trash/${b.closest('[data-trash]').dataset.trash}/restore`, { method: 'POST' }); await load(); toast(`Put back on ${fmtDay(dayOf(x.created_at))}.`); $('#showTrash').click(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } }));
-    $$('[data-act=forever]', el).forEach((b) => b.addEventListener('click', async () => { if (!confirm('Delete this entry for good? This cannot be undone.')) return; try { await api('/api/trash/' + b.closest('[data-trash]').dataset.trash, { method: 'DELETE' }); drawTrash(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } }));
-    if ($('#emptyTrash')) $('#emptyTrash').addEventListener('click', async () => { if (!confirm('Delete everything here for good? This cannot be undone.')) return; try { await api('/api/trash', { method: 'DELETE' }); drawTrash(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
+    $$('[data-act=untrash]', el).forEach((b) => b.addEventListener('click', async () => { try { const x = await api(`api/trash/${b.closest('[data-trash]').dataset.trash}/restore`, { method: 'POST' }); await load(); toast(`Put back on ${fmtDay(dayOf(x.created_at))}.`); $('#showTrash').click(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } }));
+    $$('[data-act=forever]', el).forEach((b) => b.addEventListener('click', async () => { if (!confirm('Delete this entry for good? This cannot be undone.')) return; try { await api('api/trash/' + b.closest('[data-trash]').dataset.trash, { method: 'DELETE' }); drawTrash(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } }));
+    if ($('#emptyTrash')) $('#emptyTrash').addEventListener('click', async () => { if (!confirm('Delete everything here for good? This cannot be undone.')) return; try { await api('api/trash', { method: 'DELETE' }); drawTrash(); } catch (e) { if (e.message !== 'signed out') toast(e.message); } });
   };
   $('#showTrash').addEventListener('click', drawTrash);
   // keeping the draft on this device
@@ -989,7 +989,7 @@ function renderSettings() {
     keepDraft(); toast(e.target.checked ? 'On for this device.' : 'Off. Nothing you write is kept on this device.');
   });
   if ($('#testRemind')) $('#testRemind').addEventListener('click', async () => {
-    try { const r = await api('/api/remind/test', { method: 'POST' }); toast(`Sent to ${r.to}. Check your inbox.`); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
+    try { const r = await api('api/remind/test', { method: 'POST' }); toast(`Sent to ${r.to}. Check your inbox.`); } catch (e) { if (e.message !== 'signed out') toast(e.message); }
   });
   $('#restoreFile').addEventListener('change', async (e) => {
     const f = e.target.files[0]; e.target.value = '';
@@ -999,7 +999,7 @@ function renderSettings() {
     try { data = JSON.parse(await f.text()); } catch { toast("That file isn't a Notes backup."); return; }
     if (!confirm(`Restore from ${f.name}? Anything missing is added back; nothing already here changes.`)) return;
     try {
-      const r = await api('/api/import', { method: 'POST', body: data });
+      const r = await api('api/import', { method: 'POST', body: data });
       const a = r.added, parts = [[a.notes, 'entry', 'entries'], [a.sessions, 'session'], [a.items, 'takeaway or homework', 'takeaways or homework'], [a.checkins, 'check-in'], [a.versions, 'summary version']].filter(([n]) => n).map(([n, one, many]) => `${n} ${n === 1 ? one : many || one + 's'}`);
       await load();
       toast(`${parts.length ? 'Added back ' + parts.join(', ') : 'Nothing was missing'}.${r.alreadyHere ? ` ${r.alreadyHere} already here.` : ''}${r.skippedBad ? ` ${r.skippedBad} unreadable skipped.` : ''}`);
@@ -1068,7 +1068,7 @@ async function searchAll(query) {
   if (!words.length) return null;
   const hit = (t) => { const f = fold(t); return words.every((w) => f.includes(w)); };
   const dayMs = (d) => dayDate(d).getTime();
-  const found = (await api('/api/search', { method: 'POST', body: { q: words.join(' ') } })).notes;
+  const found = (await api('api/search', { method: 'POST', body: { q: words.join(' ') } })).notes;
   const out = found.filter((n) => !doomed.has('note:' + n.id)).map((n) => ({ kind: 'Entry', text: n.text, t: n.created_at, when: fmtStamp(n.created_at), note: n }));
   for (const s of S.sessions) {
     if (hit(s.discussed)) out.push({ kind: 'What we discussed', text: s.discussed, t: dayMs(s.date), when: fmtDay(s.date), sid: s.id });
@@ -1115,5 +1115,5 @@ function closeSearch() { $('#search').hidden = true; $('#search').innerHTML = ''
 $('#searchBtn').addEventListener('click', async () => { await flushAll(); openSearch(); });
 
 // ---------- boot ----------
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
 load().catch((e) => { if (e.message !== 'signed out') showLogin("Couldn't reach the server. Check your connection."); });

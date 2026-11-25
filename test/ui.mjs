@@ -1,11 +1,14 @@
 // Headless UI tests at 390px (phone) and 1280px (computer) + screenshots. Uses clearly fake "TEST" data and
 // deletes it at the end. Signed in with a test Cloudflare Access token (see test/access-dev.mjs). LOCAL ONLY.
 //   BASE=... SHOTS=/tmp/wn-shots CHROME=/path/to/chrome node test/ui.mjs
+// In-page calls use relative addresses ("api/state"), so the test runs at the app's own address and inside Home
+// (BASE=http://localhost:8790/notes, see larsdav/home AGENTS.md).
 import { chromium } from 'playwright-core';
 import { mkdirSync } from 'node:fs';
 import { authHeaders, DEV } from './access-dev.mjs';
 const BASE = process.env.BASE.replace(/\/$/, '');
 const ORIGIN = new URL(BASE).origin;
+const BASE_PATH = new URL(BASE).pathname.replace(/\/$/, ''); // '' at the app's own address, '/notes' inside Home
 const SHOTS = process.env.SHOTS || '/tmp/wn-shots';
 mkdirSync(SHOTS, { recursive: true });
 let pass = 0, fail = 0; const out = [];
@@ -287,9 +290,9 @@ let draftText = '';
   await p.screenshot({ path: `${SHOTS}/insights-1280.png`, fullPage: true });
   // session-prep nudge for a session tomorrow
   await p.evaluate(async () => {
-    const st = await (await fetch('/api/state')).json();
+    const st = await (await fetch('api/state')).json();
     const t = new Date(Date.parse(st.today + 'T12:00:00Z') + 864e5).toISOString().slice(0, 10);
-    await fetch('/api/sessions', { method: 'POST', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: JSON.stringify({ date: t }) });
+    await fetch('api/sessions', { method: 'POST', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: JSON.stringify({ date: t }) });
   });
   // a refresh keeps the tab named in the address; Back does not step through tabs
   await tab(p, 'journal');
@@ -320,12 +323,12 @@ let draftText = '';
   // clean up all TEST data through the API in this signed-in browser, then lock
   const left = await p.evaluate(async () => {
     const H = { 'x-notes': '1', 'content-type': 'application/json' };
-    const st = await (await fetch('/api/state')).json();
-    for (const s of st.sessions) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
-    for (const n of st.notes) await fetch('/api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{"discard":true}' });
-    for (const m of st.moods) await fetch('/api/moods/' + m.id, { method: 'DELETE', headers: H, body: '{}' });
-    await fetch('/api/settings', { method: 'PUT', headers: H, body: JSON.stringify({ therapist: '' }) });
-    const a = await (await fetch('/api/state')).json();
+    const st = await (await fetch('api/state')).json();
+    for (const s of st.sessions) await fetch('api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
+    for (const n of st.notes) await fetch('api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{"discard":true}' });
+    for (const m of st.moods) await fetch('api/moods/' + m.id, { method: 'DELETE', headers: H, body: '{}' });
+    await fetch('api/settings', { method: 'PUT', headers: H, body: JSON.stringify({ therapist: '' }) });
+    const a = await (await fetch('api/state')).json();
     return a.notes.length + a.sessions.length + a.items.length + a.moods.length + (a.settings.therapist ? 1 : 0);
   });
   ok(left === 0, 'desktop: TEST data deleted', left);
@@ -337,7 +340,7 @@ let draftText = '';
 {
   const { ctx, p, errors, external, signOutAccess, signInAccess } = await open(390, 844);
   await signIn(p);
-  const state = () => p.evaluate(async () => (await fetch('/api/state')).json());
+  const state = () => p.evaluate(async () => (await fetch('api/state')).json());
   const hideToast = () => p.evaluate(() => { document.querySelector('#toast').hidden = true; });
 
   // "Keep added topics private" stays ticked between adds
@@ -421,12 +424,12 @@ let draftText = '';
   // an old check-in (from before mood was part of an entry) shows in the journal on its day; on this day
   const monthAgo = await p.evaluate(async () => {
     const H = { 'x-notes': '1', 'content-type': 'application/json' };
-    await fetch('/api/moods', { method: 'POST', headers: H, body: JSON.stringify({ score: 2, note: 'TEST old check-in osprey', tags: ['work'] }) });
-    const today = (await (await fetch('/api/state')).json()).today, d = +today.slice(8, 10);
+    await fetch('api/moods', { method: 'POST', headers: H, body: JSON.stringify({ score: 2, note: 'TEST old check-in osprey', tags: ['work'] }) });
+    const today = (await (await fetch('api/state')).json()).today, d = +today.slice(8, 10);
     const t = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 2, d));
     if (t.getUTCDate() !== d) return null;
     const day = t.toISOString().slice(0, 10);
-    await fetch('/api/notes', { method: 'POST', headers: H, body: JSON.stringify({ text: 'TEST a month ago kestrel', day }) });
+    await fetch('api/notes', { method: 'POST', headers: H, body: JSON.stringify({ text: 'TEST a month ago kestrel', day }) });
     return day;
   });
   await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today
@@ -512,7 +515,7 @@ let draftText = '';
   await tab(p, 'sessions');
 
   // repeating sessions: with only today's written session left, weekly adds one a week out
-  await p.evaluate(async () => { const st = await (await fetch('/api/state')).json(); for (const s of st.sessions) if (s.id !== 900001) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: '{}' }); });
+  await p.evaluate(async () => { const st = await (await fetch('api/state')).json(); for (const s of st.sessions) if (s.id !== 900001) await fetch('api/sessions/' + s.id, { method: 'DELETE', headers: { 'x-notes': '1', 'content-type': 'application/json' }, body: '{}' }); });
   await tab(p, 'settings');
   await p.check('input[name=repeat][value="7"]', { force: true });
   await p.waitForFunction(() => /Sessions repeat/.test(document.querySelector('#toast').textContent));
@@ -527,8 +530,8 @@ let draftText = '';
 
   // ---- tags of your own
   const H = { 'x-notes': '1', 'content-type': 'application/json' };
-  const apiCall = (path, method, body) => p.evaluate(async ([path, method, body, H]) => { const r = await fetch(path, { method, headers: H, body: JSON.stringify(body || {}) }); return r.json(); }, [path, method, body, H]);
-  const getJson = (path) => p.evaluate(async (path) => (await fetch(path)).json(), path);
+  const apiCall = (path, method, body) => p.evaluate(async ([path, method, body, H]) => { const r = await fetch(path.replace(/^\//, ''), { method, headers: H, body: JSON.stringify(body || {}) }); return r.json(); }, [path, method, body, H]);
+  const getJson = (path) => p.evaluate(async (path) => (await fetch(path.replace(/^\//, ''))).json(), path); // relative to the page: works inside Home too
   await tab(p, 'settings');
   await p.fill('#tagNew', 'Dog Walks'); await p.click('#tagAdd');
   await p.waitForFunction(() => /Dog walks/.test(document.querySelector('#myTags').textContent));
@@ -626,10 +629,10 @@ let draftText = '';
 
   // ---- an older month: fetched when opened, exported, found by search
   const old = await p.evaluate(async (H) => {
-    const today = (await (await fetch('/api/state')).json()).today;
+    const today = (await (await fetch('api/state')).json()).today;
     const d = new Date(Date.parse(today + 'T12:00:00Z')); d.setUTCDate(15); d.setUTCMonth(d.getUTCMonth() - 5);
     const day = d.toISOString().slice(0, 10);
-    const r = await (await fetch('/api/notes', { method: 'POST', headers: H, body: JSON.stringify({ text: 'TEST months ago narwhal entry', day, mood: 4 }) })).json();
+    const r = await (await fetch('api/notes', { method: 'POST', headers: H, body: JSON.stringify({ text: 'TEST months ago narwhal entry', day, mood: 4 }) })).json();
     return { day, id: r.id };
   }, H);
   await p.goto(BASE + '/'); await p.waitForSelector('#app:not([hidden])'); // the address without a tab opens Today
@@ -647,7 +650,7 @@ let draftText = '';
   ok((await getJson('/api/notes?month=' + old.day.slice(0, 7))).notes[0].mood === 2, 'more: an entry in an older month can be edited');
   await p.click('#calExport');
   await p.waitForSelector('#prep:not([hidden]) #monthTitle');
-  ok(/narwhal/.test(await p.textContent('#prep')) && /2 · Low/.test(await p.textContent('#prep')) && (await p.getAttribute('#monthFile', 'href')) === `/api/journal/${old.day.slice(0, 7)}.md`, 'more: "Read or export" lays the month out, with a text download');
+  ok(/narwhal/.test(await p.textContent('#prep')) && /2 · Low/.test(await p.textContent('#prep')) && (await p.getAttribute('#monthFile', 'href')) === `api/journal/${old.day.slice(0, 7)}.md`, 'more: "Read or export" lays the month out, with a text download');
   await p.emulateMedia({ media: 'print' });
   ok(await p.isVisible('#monthTitle') && !(await p.isVisible('#prep .bar')) && !(await p.isVisible('#tabs')), 'more: it prints (or saves as PDF) without buttons or tabs');
   await p.emulateMedia({ media: 'screen' });
@@ -691,13 +694,13 @@ let draftText = '';
   ok(errors.length === 0, 'features: no console errors', errors.join(' | '));
   const left = await p.evaluate(async () => {
     const H = { 'x-notes': '1', 'content-type': 'application/json' };
-    const st = await (await fetch('/api/state')).json();
-    for (const s of st.sessions) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
-    for (const n of st.notes) await fetch('/api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{"discard":true}' });
-    for (const m of st.moods) await fetch('/api/moods/' + m.id, { method: 'DELETE', headers: H, body: '{}' });
-    await fetch('/api/trash', { method: 'DELETE', headers: H, body: '{}' });
-    const a = await (await fetch('/api/state')).json();
-    return a.notes.length + a.sessions.length + a.items.length + a.moods.length + Object.keys(a.days).length + (await (await fetch('/api/trash')).json()).items.length;
+    const st = await (await fetch('api/state')).json();
+    for (const s of st.sessions) await fetch('api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
+    for (const n of st.notes) await fetch('api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{"discard":true}' });
+    for (const m of st.moods) await fetch('api/moods/' + m.id, { method: 'DELETE', headers: H, body: '{}' });
+    await fetch('api/trash', { method: 'DELETE', headers: H, body: '{}' });
+    const a = await (await fetch('api/state')).json();
+    return a.notes.length + a.sessions.length + a.items.length + a.moods.length + Object.keys(a.days).length + (await (await fetch('api/trash')).json()).items.length;
   });
   ok(left === 0, 'features: TEST data deleted', left);
   await ctx.close();
@@ -707,7 +710,7 @@ let draftText = '';
   const { ctx, p, errors, external } = await open(390, 844);
   await signIn(p);
   const writes = []; // every write the page sends, so "nothing was sent" can be checked
-  p.on('request', (r) => { if (r.method() !== 'GET' && /\/api\//.test(r.url())) writes.push(`${r.method()} ${new URL(r.url()).pathname}`); });
+  p.on('request', (r) => { if (r.method() !== 'GET' && /\/api\//.test(r.url())) writes.push(`${r.method()} ${new URL(r.url()).pathname.slice(BASE_PATH.length)}`); });
   const sent = (re) => writes.filter((w) => re.test(w)).length;
   const toastHidden = () => p.evaluate(() => document.querySelector('#toast').hidden);
   const attr = (sel, a) => p.getAttribute(sel, a);
@@ -894,12 +897,12 @@ let draftText = '';
   ok(errors.length === 0, 'forms: no console errors', errors.join(' | '));
   const left = await p.evaluate(async () => {
     const H = { 'x-notes': '1', 'content-type': 'application/json' };
-    const st = await (await fetch('/api/state')).json();
-    for (const s of st.sessions) await fetch('/api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
-    for (const n of st.notes) await fetch('/api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{"discard":true}' });
-    await fetch('/api/settings', { method: 'PUT', headers: H, body: JSON.stringify({ therapist: '', tags: [] }) });
-    await fetch('/api/trash', { method: 'DELETE', headers: H, body: '{}' });
-    const a = await (await fetch('/api/state')).json();
+    const st = await (await fetch('api/state')).json();
+    for (const s of st.sessions) await fetch('api/sessions/' + s.id, { method: 'DELETE', headers: H, body: '{}' });
+    for (const n of st.notes) await fetch('api/notes/' + n.id, { method: 'DELETE', headers: H, body: '{"discard":true}' });
+    await fetch('api/settings', { method: 'PUT', headers: H, body: JSON.stringify({ therapist: '', tags: [] }) });
+    await fetch('api/trash', { method: 'DELETE', headers: H, body: '{}' });
+    const a = await (await fetch('api/state')).json();
     return a.notes.length + a.sessions.length + a.items.length + a.settings.tags.length + (a.settings.therapist ? 1 : 0);
   });
   ok(left === 0, 'forms: TEST data deleted', left);

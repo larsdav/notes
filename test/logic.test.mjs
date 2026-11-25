@@ -397,3 +397,15 @@ test('the copy of tabFromHash in public/app.js answers every case the same', () 
   assert.deepEqual(tabs, ['today', 'journal', 'sessions', 'insights', 'settings']);
   for (const [hash, want] of TAB_CASES) assert.equal(copy(hash, tabs, 'today'), want, `app.js: ${hash}`);
 });
+
+test('inside Home: only a plain path counts as a prefix, and the manifest gets its own identity there', async () => {
+  const { prefixOf, manifestFor } = await import('../src/logic.js');
+  assert.equal(prefixOf('/notes'), '/notes');
+  for (const v of [null, '', '/', '/Notes', '/notes/', '//x', '/notes/x', 'notes', '/a b']) assert.equal(prefixOf(v), '', String(v));
+  const text = JSON.stringify({ name: 'Notes', id: '/', start_url: './', scope: './' });
+  assert.equal(manifestFor(text, ''), text); // its own address: byte for byte the same
+  const m = JSON.parse(manifestFor(text, '/notes'));
+  assert.equal(m.id, '/notes/'); // not "/", which inside Home is Home's own install identity
+  assert.equal(m.start_url, './');
+  assert.equal(manifestFor('not json', '/notes'), 'not json');
+});
