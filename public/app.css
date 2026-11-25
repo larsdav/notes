@@ -4,7 +4,7 @@
    Notes' own names for the kit's tokens, so the rules below read as before. */
 :root {
   --ink: var(--text); --accent-ink: var(--accent-text); --danger: var(--bad-ink); --star: var(--z4-ink);
-  --accent-soft: color-mix(in srgb, var(--accent) 12%, var(--card));
+  --accent-soft: color-mix(in srgb, var(--accent) 6%, var(--card)); /* light enough that the accent on it is AA text */
   --private: #5b5f9c; /* a private entry: Notes' own colour, the kit has none for it */
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04); --r: var(--radius); --nav: 64px;
 }
@@ -262,3 +262,9 @@ mark.passage { background: color-mix(in srgb, var(--star) 22%, transparent); box
   .icon-btn, .cover-btn { min-width: var(--tap); }
   .cover-btn { height: var(--tap); width: var(--tap); }
 }
+
+/* the kit's label.check is a little inline row; Notes' settings checks are one per line, with Notes' spacing */
+label.check { display: flex; gap: var(--sp-3); }
+label.check input { width: 20px; height: 20px; }
+/* a link inside text is underlined, so it doesn't rely on colour alone */
+p a, .meta a, .ai-note a, .hint a { text-decoration: underline; text-underline-offset: 2px; }
