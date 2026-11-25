@@ -4,7 +4,7 @@
 const VERSION = '__VERSION__';
 const CACHE = 'notes-static-' + VERSION;
 const BASE = new URL(self.registration.scope).pathname; // "/" or "/notes/"
-const STATIC = ['', 'app.js', 'theme.js', 'app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/favicon-32.png'].map((p) => BASE + p);
+const STATIC = ['', 'app.js', 'theme.js', 'kit.css', 'app.css', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/favicon-32.png'].map((p) => BASE + p);
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(STATIC)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k.startsWith('notes-') && k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim()));

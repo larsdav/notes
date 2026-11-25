@@ -23,7 +23,9 @@ assets) with D1, Workers AI, R2 and Email Routing, behind Cloudflare Access, plu
 
 - `src/worker.js`: routes, data, AI drafts, backups, cron. `src/logic.js`: pure logic (Chicago time, journal, prep
   sheet, the exact text sent to the AI). `src/mcp.js`: the AI connection. `src/access.js`: the Access check.
-- `public/`: the app (`index.html`, `app.js`, `theme.js`, `app.css`, `sw.js`). `scripts/build.mjs` inlines it into
+- `public/`: the app (`index.html`, `app.js`, `theme.js`, `app.css`, `sw.js`). `kit.css` is the shared design kit,
+  copied from larsdav/home (`public/_home/kit/`, README "Using the kit"): never edit it here; `app.css` adds only what it
+  lacks. `scripts/build.mjs` inlines it into
   `src/assets.gen.js` and bundles `dist/worker.js` (both generated, git-ignored).
 - `schema.sql`: every table, additive only (`IF NOT EXISTS`). `test/`: unit tests (`*.test.mjs`), and the API, UI
   and live smoke tests.

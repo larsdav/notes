@@ -53,8 +53,8 @@ test('inside Home the service worker caches under /notes/ and leaves other apps\
   assert.ok([...store.get(mine).keys()].every((u) => u.startsWith('/notes/')), [...store.get(mine).keys()].join(' '));
 });
 
-test('at its own address the service worker caches the same files as before', async () => {
+test('at its own address the service worker caches the same files as before, plus the shared kit', async () => {
   const { store } = await runSw('https://weekly-notes.example/', []);
   const urls = [...store.get([...store.keys()][0]).keys()];
-  assert.deepEqual(urls, ['/', '/app.js', '/theme.js', '/app.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/favicon-32.png']);
+  assert.deepEqual(urls, ['/', '/app.js', '/theme.js', '/kit.css', '/app.css', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/favicon-32.png']);
 });
