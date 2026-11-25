@@ -49,9 +49,11 @@ export function keyStore(fetchJwks, { ttlMs = 3600e3, minRefetchMs = 60e3, now =
 /**
  * Checks an Access token. Returns { email } for an allowed person, { service } for an allowed service token (used by
  * the live tests), or null for anything else: bad format or signature, wrong issuer or audience, expired, not allowed.
+ * `aud` may list several audiences: the app's own Access application and Home's, which forwards to this app.
  */
 export async function verifyAccess(token, { issuer, aud, emails = [], services = [], getKey, now = Date.now() }) {
-  if (typeof token !== 'string' || token.length > 16384 || !issuer || !aud) return null;
+  const auds = (Array.isArray(aud) ? aud : [aud]).filter(Boolean).map((a) => String(a).toLowerCase()); // tags are hex: compare in one case
+  if (typeof token !== 'string' || token.length > 16384 || !issuer || !auds.length) return null;
   const parts = token.split('.');
   if (parts.length !== 3) return null;
   const h = jsonPart(parts[0]), p = jsonPart(parts[1]), sig = b64uBytes(parts[2]);
@@ -63,7 +65,7 @@ export async function verifyAccess(token, { issuer, aud, emails = [], services =
   if (!good) return null;
   const t = now / 1000;
   if (p.iss !== issuer) return null;
-  if (!(Array.isArray(p.aud) ? p.aud : [p.aud]).includes(aud)) return null;
+  if (!(Array.isArray(p.aud) ? p.aud : [p.aud]).some((a) => typeof a === 'string' && auds.includes(a.toLowerCase()))) return null;
   if (typeof p.exp !== 'number' || p.exp + SKEW_S < t) return null;
   if (typeof p.nbf === 'number' && p.nbf - SKEW_S > t) return null;
   if (typeof p.email === 'string' && p.email) return emails.includes(p.email.toLowerCase()) ? { email: p.email.toLowerCase() } : null;
