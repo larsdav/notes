@@ -2,7 +2,7 @@
   "name": "Notes",
   "short_name": "Notes",
   "description": "Notes",
-  "id": "./",
+  "id": "/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

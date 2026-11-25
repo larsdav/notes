@@ -189,7 +189,7 @@ $('#signInBtn').addEventListener('click', async () => {
   try { await load(); return; } catch (e) { if (e.message !== 'signed out') { $('#loginErr').textContent = e.message; return; } }
   finally { $('#signInBtn').disabled = false; }
   if (!savers.size) { location.reload(); return; }
-  window.open('/', '_blank', 'noopener');
+  window.open('./', '_blank', 'noopener'); // this app's own page, at its address or inside Home
   $('#loginErr').textContent = 'Sign in on the new tab, then come back here.';
 });
 async function signOut() {

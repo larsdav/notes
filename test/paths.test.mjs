@@ -14,21 +14,20 @@ test('the page loads everything by relative address', () => {
   for (const r of refs) assert.ok(!r.startsWith('/'), `root-relative address in index.html: ${r}`);
 });
 
-test('the script calls the API, links and registers the service worker by relative address', () => {
+test('the script calls the API, links, opens pages and registers the service worker by relative address', () => {
   const js = read('app.js');
   // the one exception: Access's own sign-out page belongs to the whole hostname, not to the app
-  const rooted = [...js.matchAll(/['"`](\/[a-z][^'"`]*)/g)].map((m) => m[1]).filter((u) => !u.startsWith('/cdn-cgi/access/'));
+  const rooted = [...js.matchAll(/['"`](\/(?:[^'"`/<>\s][^'"`<>\s]*)?)['"`]/g)].map((m) => m[1]).filter((u) => !u.startsWith('/cdn-cgi/access/'));
   assert.deepEqual(rooted, []);
   assert.match(js, /serviceWorker\.register\('sw\.js'\)/);
+  assert.match(js, /window\.open\('\.\/'/);
 });
 
-test('the manifest is relative: the same identity at the app address, its own one inside Home', () => {
+test('the manifest keeps its identity and loads its icons relative to where it is served', () => {
   const m = JSON.parse(read('manifest.webmanifest'));
-  for (const k of ['id', 'start_url', 'scope']) assert.equal(m[k], './', k);
+  assert.equal(m.id, '/'); // unchanged: an installed app keeps its identity (inside Home the Worker sets its own)
+  for (const k of ['start_url', 'scope']) assert.equal(m[k], './', k);
   for (const i of m.icons) assert.ok(!i.src.startsWith('/'), i.src);
-  // "./" from /manifest.webmanifest is the same as the old "/", so an installed app keeps its identity
-  assert.equal(new URL(m.id, 'https://weekly-notes.example/manifest.webmanifest').href, 'https://weekly-notes.example/');
-  assert.equal(new URL(m.id, 'https://home.example/notes/manifest.webmanifest').href, 'https://home.example/notes/');
 });
 
 // runs public/sw.js with a made-up service worker scope and cache storage

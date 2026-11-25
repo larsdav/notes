@@ -229,11 +229,14 @@ in Zero Trust.
 ## Inside Home
 
 Notes also opens inside Home (`larsdav/home`), at `https://home.therealdavidlarsen.workers.dev/notes/`. Home forwards
-`/notes/…` to this Worker over a service binding with `/notes` taken off and the origin kept, so nothing on the
-server changes. The page, manifest and service worker use addresses relative to where the app is served, so they work
-at either address; the service worker clears only caches named `notes-`, because Home's apps share one origin.
-A sign-in through Home carries Home's Access audience, which is why `ACCESS_AUD` lists it. The AI connection (`/mcp`),
-reminder emails and backups stay on the app's own address.
+`/notes/…` to this Worker over a service binding with `/notes` taken off, the origin kept and
+`X-Forwarded-Prefix: /notes` set, so the API and its checks don't change. The page and service worker use addresses
+relative to where the app is served, so they work at either address; the service worker clears only caches named
+`notes-`, because Home's apps share one origin. The install manifest's `id` stays `/` at the app's own address (an
+installed app keeps its identity); inside Home the Worker serves it with `id` `/notes/`, since `/` there is Home's.
+A sign-in through Home carries Home's Access audience, so Home's tag must be added to `ACCESS_AUD` (after the Access
+application exists) before Notes works there. The AI connection (`/mcp`), reminder emails and backups stay on the
+app's own address.
 
 ## Develop and test
 
