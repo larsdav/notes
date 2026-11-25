@@ -51,7 +51,7 @@ allowed_destination_addresses = ["therealdavidlarsen@gmail.com"]
 ACCESS_TEAM_DOMAIN = "therealdavidlarsen.cloudflareaccess.com"
 # Audience (AUD) tags, comma separated: the Access application "Notes", then Home's once David has created it
 # (larsdav/home docs/setup.md; without it Notes answers 401 inside Home). Tokens for any other app are refused.
-ACCESS_AUD = "b8f1db8f680056d6955b44f98ec5eda082c8e481d2c78184840ceda100ae9618"
+ACCESS_AUD = "b8f1db8f680056d6955b44f98ec5eda082c8e481d2c78184840ceda100ae9618, 8c1a7d6a91489989ad9d2d0737b38916621a080fb3b72bb2497cad23dbbecde7"
 # Who may use the app (comma-separated). The Access policy "Only David" must allow them too.
 ACCESS_EMAILS = "therealdavidlarsen@gmail.com"
 # The AI connection (/mcp, README "AI connection"): the AUD tag of its own Access application, "Notes: AI connection".
