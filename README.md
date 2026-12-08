@@ -114,7 +114,10 @@ told not to index it (meta tag, `X-Robots-Tag`, `robots.txt`).
   `created_at`; a back-dated entry gets a `created_at` on that day. The Worker creates the six entry and AI tables
   (`entry_*`, `ai_shared`, `trash`, `ai_log`) itself if they are missing, so they need no schema step before a deploy.
 - Workers AI binding `AI`, model `@cf/openai/gpt-oss-120b`. A draft costs about 20 to 28 neurons; the free
-  allowance is 10,000 per day, which resets at midnight UTC (7 PM Central in summer, 6 PM in winter). The app allows 20 drafts per day.
+  allowance is 10,000 per day, which resets at midnight UTC (7 PM Central in summer, 6 PM in winter). The app allows 20 drafts per
+  Chicago day, counted in `ai_usage` by one statement that adds a draft only while the day is under 20, so drafts
+  asked for at the same moment can never pass the limit (a draft whose AI call fails is given back). When the count
+  can't be read or written the draft is refused ("Couldn't check today's drafting limit just now"), never let through.
 - Pure logic lives in `src/logic.js`: session topics, back-dating (`atDay`), `onThisDay`, the prep sheet, the AI prompt
   builder, and the counting for Insights (`writingStats`, `moodPoints`, `moodByDay`, `beforeAfter`, `topWords`,
   `tagInsights`, `insights`, `moodSince`), repeating sessions (`nextRepeatDate`) and backup checking (`cleanBackup`). `src/access.js` checks the
