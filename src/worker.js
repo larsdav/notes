@@ -250,6 +250,20 @@ async function keepVersion(env, sid, text, tone) {
   ]);
 }
 
+/** Takes one of today's drafts in one statement: the row is added, or raised, only while it is under DRAFTS_PER_DAY, and
+ * it hands back the new count when it was. A read and a separate add would let drafts asked for together all pass at
+ * 19. The count with this draft; 0 when the day's drafts are used up; null when the count could not be read or written
+ * (the draft is refused then, never let through). */
+async function takeDraft(env, today) {
+  try {
+    const r = await env.DB.prepare('INSERT INTO ai_usage (day, drafts) SELECT ?, 1 WHERE ? > 0 ON CONFLICT(day) DO UPDATE SET drafts = drafts + 1 WHERE drafts < ? RETURNING drafts')
+      .bind(today, DRAFTS_PER_DAY, DRAFTS_PER_DAY).first();
+    return r ? Number(r.drafts) || 0 : 0;
+  } catch {
+    return null;
+  }
+}
+
 async function draft(env, sid, body) {
   const d = await loadAll(env);
   const session = d.sessions.find((s) => s.id === sid);
@@ -258,9 +272,9 @@ async function draft(env, sid, body) {
   if (p.empty) return json({ error: 'There is nothing to summarize yet. Write some notes for this session first (private notes are never included).' }, 400);
   if (!env.AI) return json({ error: 'Drafting is not available here.' }, 503);
   const today = dayOf(Date.now());
-  const u = await env.DB.prepare('SELECT drafts FROM ai_usage WHERE day = ?').bind(today).first();
-  if (u && u.drafts >= DRAFTS_PER_DAY) return json({ error: `You've made ${DRAFTS_PER_DAY} drafts today, which is the daily limit. It resets at midnight. You can still edit the last draft by hand.`, limit: true }, 429);
-  await env.DB.prepare('INSERT INTO ai_usage (day, drafts) VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET drafts = drafts + 1').bind(today).run();
+  const took = await takeDraft(env, today);
+  if (took === null) return json({ error: "Couldn't check today's drafting limit just now. Please try again in a minute." }, 503);
+  if (!took) return json({ error: `You've made ${DRAFTS_PER_DAY} drafts today, which is the daily limit. It resets at midnight. You can still edit the last draft by hand.`, limit: true }, 429);
   let res;
   try {
     res = await env.AI.run(AI_MODEL, { messages: p.messages, reasoning_effort: 'low', max_tokens: 1500, temperature: 0.3 });
@@ -281,7 +295,7 @@ async function draft(env, sid, body) {
   await keepVersion(env, sid, session.summary, session.summary_tone); // the box is about to be replaced
   const neurons = res && res.usage && typeof res.usage.neurons === 'number' ? res.usage.neurons : null;
   if (neurons != null) await env.DB.prepare('UPDATE ai_usage SET neurons = neurons + ? WHERE day = ?').bind(neurons, today).run();
-  return json({ draft: text, tone: p.tone, used: p.used, model: AI_MODEL, neurons, usage: res && res.usage ? { prompt_tokens: res.usage.prompt_tokens, completion_tokens: res.usage.completion_tokens } : null, draftsToday: (u ? u.drafts : 0) + 1, limit: DRAFTS_PER_DAY });
+  return json({ draft: text, tone: p.tone, used: p.used, model: AI_MODEL, neurons, usage: res && res.usage ? { prompt_tokens: res.usage.prompt_tokens, completion_tokens: res.usage.completion_tokens } : null, draftsToday: took, limit: DRAFTS_PER_DAY });
 }
 
 // Restore merges: rows keep their ids, and a row whose id is already here is skipped, so nothing is overwritten.
@@ -713,3 +727,4 @@ export default {
     }
   },
 };
+export const _internals = { draft, DRAFTS_PER_DAY }; // for tests
