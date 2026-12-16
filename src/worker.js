@@ -7,7 +7,7 @@ import { mcpFetch } from './mcp.js';
 const AI_MODEL = '@cf/openai/gpt-oss-120b';
 const DRAFTS_PER_DAY = 20;
 const VERSIONS_KEPT = 10;                           // earlier summaries per session
-const MAIL_FROM = 'notes@predigg.com';
+const MAIL_FROM = 'notes@loonharbor.com';
 
 // ---------- headers ----------
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; font-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
