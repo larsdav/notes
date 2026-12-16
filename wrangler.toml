@@ -42,7 +42,7 @@ bucket_name = "weekly-notes-backups"
 [triggers]
 crons = ["0 0 * * *"]
 
-# The reminder email goes through Email Routing, only to this verified address, from an address on predigg.com.
+# The reminder email goes through Email Routing, only to this verified address, from an address on loonharbor.com.
 [[send_email]]
 name = "EMAIL"
 allowed_destination_addresses = ["therealdavidlarsen@gmail.com"]
@@ -57,5 +57,5 @@ ACCESS_EMAILS = "therealdavidlarsen@gmail.com"
 # The AI connection (/mcp, README "AI connection"): the AUD tag of its own Access application, "Notes: AI connection".
 # Without it /mcp answers 404. Nothing is readable until the switch in Settings is turned on.
 ACCESS_MCP_AUD = "9bbfeaf91f26774dfaab324dbf8fea7c7324b5ec3f79af2661eecb07f4770694"
-MAIL_FROM = "notes@predigg.com"
+MAIL_FROM = "notes@loonharbor.com"
 APP_URL = "https://weekly-notes.therealdavidlarsen.workers.dev"
